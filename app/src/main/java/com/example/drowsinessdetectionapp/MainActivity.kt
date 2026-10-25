@@ -264,7 +264,8 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         iRoi = lastIRoi,
         gamma = lastGamma,
         alarmEye = r.alarmEye,
-        alarmNod = r.alarmNod
+        alarmNod = r.alarmNod,
+        eyeNote = r.eyeNote
     )
 
     private fun roiOf(lm: FloatArray): FloatArray {
@@ -314,6 +315,7 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
             append("Mata ").append(r.eyeState.name).append(" skor ").append(f(r.eyeScore, 2)).append('/')
                 .append(f(engine.eye.enterThr, 2)).append(" | tutup ").append(f(r.closedFraction * 100)).append('%')
             if (r.phase == DrowsinessEngine.Phase.RUNNING && !r.eyeEnabled) append(" [MATA NONAKTIF]")
+            else r.eyeNote?.let { append(" [").append(it).append(']') }
             append('\n')
             append("Cahaya Ī ").append(f(lastIRoi)).append(" γ ").append(f(lastGamma, 2)).append(" | ")
                 .append(if (helper.usingGpu) "GPU" else "CPU").append(" | visual ").append(if (vizOn) "nyala" else "mati")

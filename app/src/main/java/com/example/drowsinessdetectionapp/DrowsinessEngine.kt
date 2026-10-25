@@ -66,8 +66,9 @@ data class DrowsyConfig(
 
     // ---- Mata terpejam (EAR relatif terhadap baseline mata terbuka) ----
     val openPercentile: Double = 70.0,
-    // Rasio EAR tertutup/terbuka pada landmark MediaPipe tidak mendekati 0 (kelopak landmark jarang menutup penuh);
-    // ambang awal 0,72 mengikuti rentang T_calibrated/EAR_buka pada data paper pembanding (±0,64–0,90).
+    // Rasio EAR tertutup/terbuka berbeda antar wajah: pada sebagian orang kelopak landmark tidak menutup penuh
+    // (rasio ±0,4–0,65), pada yang lain menutup penuh menjadi garis (EAR ≈ 0). Kalibrasi 2 titik menyesuaikan keduanya.
+    // Ambang awal 0,72 (dipakai bila kalibrasi tutup gagal) mengikuti rentang paper pembanding (±0,64–0,90).
     val closeEnter: Double = 0.72,
     val closeExit: Double = 0.82,       // HARUS > closeEnter
     val closeEnterFloor: Double = 0.55,
@@ -80,7 +81,10 @@ data class DrowsyConfig(
     val eyeHoldMs: Long = 300L,
     val eyeMaxAbsYawDeg: Double = 35.0, // mode RAW_2D / DYNAMIC: gerbang yaw (relatif offset) untuk kedua mata
     val eyeMaxRelYawDeg: Double = 45.0, // mode POSE_COMPENSATED/DEROTATED_3D: menoleh lebih jauh dari ini -> mata diabaikan
-    val ratioSaneMin: Double = 0.05,
+    // Batas bawah EAR yang dianggap sah. v5/v5.1 memakai 0,05 sehingga mata TERPEJAM PENUH (EAR ≈ 0) dibuang sebagai
+    // "tak terukur" -> skor kosong, voting kosong, tidak ada alarm (bug v5.1). Sekarang 0: EAR = 0 justru bukti mata
+    // tertutup. Landmark yang rusak tetap disaring oleh gerbang lain (fitError, sudut kamera, proyeksi sumbu mata).
+    val ratioSaneMin: Double = 0.0,
     val ratioSaneMax: Double = 1.0,
     val viewGate: ViewGate = ViewGate(),
 
@@ -447,7 +451,9 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
         /** Kerangka kepala sekarang (row-major 3x3, kolom = sumbu) untuk visualisasi; null bila belum ada pose. */
         val headAxes: DoubleArray? = null,
         /** true selama kalibrasi yang sedang berjalan adalah kalibrasi cepat. */
-        val quickCalibration: Boolean = false
+        val quickCalibration: Boolean = false,
+        /** Alasan kedua mata tak terukur pada frame ini (untuk layar); null bila terukur atau belum dikalibrasi. */
+        val eyeNote: String? = null
     ) {
         val alarm: Boolean get() = alarmNod || alarmEye
     }
@@ -533,6 +539,29 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
                 if (abs(h.camYawOffset) > cfg.eyeMaxAbsYawDeg) arrayOf(null, null)
                 else arrayOf(h.earRight2d.takeIf(ok), h.earLeft2d.takeIf(ok))
             }
+        }
+    }
+
+    /**
+     * Alasan kedua mata tak terukur pada frame ini (untuk layar/overlay, bukan untuk keputusan); null bila minimal
+     * satu mata terukur. Urutan pemeriksaan sama dengan urutan gerbang di eyeRatios() dan NeutralModel.evaluate().
+     */
+    private fun eyeNote(h: HeadState?, ratios: Array<Double?>): String? {
+        if (ratios[0] != null || ratios[1] != null) return null
+        if (h == null) return "wajah tidak terdeteksi"
+        val yawTooFar: Boolean
+        val a: Double
+        val b: Double
+        when (cfg.eyeMode) {
+            EyeMode.POSE_COMPENSATED -> { yawTooFar = abs(h.yaw) > cfg.eyeMaxRelYawDeg; a = h.earRightComp; b = h.earLeftComp }
+            EyeMode.DEROTATED_3D -> { yawTooFar = abs(h.yaw) > cfg.eyeMaxRelYawDeg; a = h.earRightHead; b = h.earLeftHead }
+            else -> { yawTooFar = abs(h.camYawOffset) > cfg.eyeMaxAbsYawDeg; a = h.earRight2d; b = h.earLeft2d }
+        }
+        return when {
+            yawTooFar -> "kepala menoleh terlalu jauh"
+            h.fitError > cfg.viewGate.maxFitError -> "titik wajah tidak konsisten"
+            a.isNaN() && b.isNaN() -> "sudut kamera terlalu miring"
+            else -> "nilai EAR di luar batas"
         }
     }
 
@@ -625,7 +654,8 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
             alarmNod = running && nod.isAlarm(tMs),
             alarmEye = running && eye.isAlarm(tMs),
             headAxes = state?.headFrame,
-            quickCalibration = !running && !quickClosedRatio.isNaN()
+            quickCalibration = !running && !quickClosedRatio.isNaN(),
+            eyeNote = if (running || phase == Phase.CALIBRATING_CLOSED) eyeNote(state, ratios) else null
         )
     }
 

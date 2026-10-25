@@ -52,7 +52,8 @@ class OverlayView @JvmOverloads constructor(
         val iRoi: Double,
         val gamma: Double,
         val alarmEye: Boolean,
-        val alarmNod: Boolean
+        val alarmNod: Boolean,
+        val eyeNote: String? = null      // alasan mata tak terukur (dari engine), atau null
     )
 
     private val lock = Any()
@@ -220,7 +221,7 @@ class OverlayView @JvmOverloads constructor(
         // 1) Skor mata (EAR terkompensasi / EAR terbuka); rentang 0..1,2; garis = ambang masuk & keluar
         val eyeLabel = when {
             !i.eyeEnabled -> "Skor mata: modul mata nonaktif"
-            i.eyeScore == null -> "Skor mata: tak terukur (gerbang sudut)"
+            i.eyeScore == null -> "Skor mata: tak terukur (${i.eyeNote ?: "menunggu data"})"
             else -> String.format(Locale.US, "Skor mata %.2f  (tertutup bila < %.2f)", i.eyeScore, i.eyeEnter)
         }
         bar(c, bx, y, bw, eyeLabel, (i.eyeScore ?: 0.0) / 1.2,

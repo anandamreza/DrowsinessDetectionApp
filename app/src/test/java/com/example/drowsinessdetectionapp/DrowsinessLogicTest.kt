@@ -187,4 +187,47 @@ class DrowsinessLogicTest {
         }
         assertTrue("tanpa kalibrasi lengkap sebelumnya, langkah mata terpejam harus tetap ada", sawClosedStep)
     }
+
+    // ===================== Regresi bug v5.1: kelopak menutup PENUH (EAR ≈ 0) =====================
+
+    /**
+     * Pada wajah nyata, landmark kelopak MediaPipe bisa menutup penuh sehingga 6 titik mata menjadi satu garis
+     * (EAR ≈ 0). v5/v5.1 membuang EAR < 0,05 sebagai "tidak masuk akal", sehingga mata terpejam dicatat
+     * TAK TERUKUR: skor kosong, voting kosong, tidak ada alarm. Tes ini memakai kelopak yang menutup penuh.
+     */
+    @Test
+    fun fullyClosedEyelidsAreMeasuredAndAlarm() {
+        for (m in listOf(SyntheticFace.Mount(0.0, 30.0, 0.0), SyntheticFace.Mount(40.0, 25.0, 15.0))) {
+            val face = SyntheticFace(30, 0.0) // bukaan sisa 0: kelopak atas menempel kelopak bawah
+            val eng = DrowsinessEngine()
+            var t = runFullCalibration(eng, face, m, 0L)
+            assertEquals(DrowsinessEngine.Phase.RUNNING, eng.phase)
+            assertTrue("langkah kalibrasi mata terpejam harus berhasil pada $m", !eng.eye.closedRatio.isNaN())
+
+            var measured = 0
+            var frames = 0
+            var alarm = false
+            val t0 = t
+            while (t - t0 <= 3000) { // mata terpejam 3 s
+                val r = eng.update(t, pts(face.render(m, SyntheticFace.head(0.0, 0.0, 0.0), 0.0)))
+                frames++
+                if (r.eyeScore != null) measured++
+                if (r.alarmEye) alarm = true
+                t += 66
+            }
+            assertTrue("mata terpejam penuh tak terukur di $measured/$frames frame pada $m", measured >= frames * 9 / 10)
+            assertTrue("mata terpejam penuh 3 s tidak membunyikan alarm pada $m", alarm)
+
+            // Seperti di HP: derau landmark kecil, 6 titik mata benar-benar segaris (EAR ≈ 0,01)
+            var flatMeasured = 0
+            var flatFrames = 0
+            repeat(30) {
+                val r = eng.update(t, pts(face.render(m, SyntheticFace.head(0.0, 0.0, 0.0), 0.0, xyNoisePx = 0.2, zNoisePx = 0.5)))
+                flatFrames++
+                if (r.eyeScore != null) flatMeasured++
+                t += 66
+            }
+            assertTrue("kelopak segaris tak terukur di ${flatFrames - flatMeasured}/$flatFrames frame pada $m", flatMeasured >= flatFrames * 9 / 10)
+        }
+    }
 }
