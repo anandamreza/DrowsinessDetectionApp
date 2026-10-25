@@ -4,11 +4,14 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.os.Bundle
 import android.util.Log
+import android.view.View
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -23,18 +26,30 @@ import androidx.core.content.ContextCompat
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * v5: MediaPipe Face Landmarker + pose kepala relatif (Procrustes) + EAR terkompensasi pose + kalibrasi 2 titik.
- * Tanpa OpenCV. Alur per frame:
+ * v5.1: MediaPipe Face Landmarker + pose kepala relatif (Procrustes) + EAR terkompensasi pose + kalibrasi 2 titik.
+ * Alur per frame:
  *   CameraX (RGBA) -> putar ke tegak -> LightGate (gamma adaptif bila gelap) -> MediaPipe (async, maks 1 frame)
- *   -> FacePoints -> DrowsinessEngine -> alarm + UI + log.
- * Tekan lama teks status = kalibrasi ulang.
+ *   -> FacePoints -> DrowsinessEngine -> alarm + UI + log (+ OverlayView bila tombol Visual menyala).
+ *
+ * Perubahan v5.1 (tampilan saja, logika deteksi sama dengan v5):
+ *  - Tombol "Kalibrasi" (lengkap: mata terbuka lalu terpejam) dan "Kalib. cepat" (mata terbuka saja, setelah ponsel dipindah).
+ *  - Tombol "Visual": overlay titik MediaPipe, sumbu kepala, batang EAR/menunduk/cahaya. Default mati.
+ *  - Tombol "Rincian": sembunyikan/tampilkan panel angka kecil.
+ *  - Status dipisah: satu baris besar di atas, rincian kecil di bawah, supaya wajah tidak tertutup.
  */
 class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
 
     private lateinit var viewFinder: PreviewView
+    private lateinit var overlay: OverlayView
     private lateinit var tvStatus: TextView
+    private lateinit var tvDetail: TextView
+    private lateinit var btnCalib: Button
+    private lateinit var btnQuick: Button
+    private lateinit var btnViz: Button
+    private lateinit var btnDetail: Button
     private lateinit var cameraExecutor: ExecutorService
     private lateinit var setupExecutor: ExecutorService
 
@@ -45,12 +60,15 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
     private val lightGate = LightGate()
 
     // Bitmap kerja yang dipakai ulang (aman karena maksimal 1 frame sedang diproses MediaPipe)
-    private var frameBmp: Bitmap? = null
+    @Volatile private var frameBmp: Bitmap? = null
     private val rotMatrix = Matrix()
     private val rect = RectF()
 
     @Volatile private var lastFaceRoi: FloatArray? = null
-    @Volatile private var recalRequested = false
+    /** Permintaan kalibrasi dari tombol (thread UI), dieksekusi di thread hasil MediaPipe bersama engine.update(). */
+    private val recalRequest = AtomicInteger(RECAL_NONE)
+    @Volatile private var vizOn = false
+    private var detailOn = true
     @Volatile private var lastIRoi = 0.0
     @Volatile private var lastGamma = 1.0
     private var lastSentMs = 0L
@@ -63,15 +81,15 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         viewFinder = findViewById(R.id.viewFinder)
+        overlay = findViewById(R.id.overlay)
         tvStatus = findViewById(R.id.tvStatus)
+        tvDetail = findViewById(R.id.tvDetail)
+        btnCalib = findViewById(R.id.btnCalib)
+        btnQuick = findViewById(R.id.btnQuick)
+        btnViz = findViewById(R.id.btnViz)
+        btnDetail = findViewById(R.id.btnDetail)
         cameraExecutor = Executors.newSingleThreadExecutor()
         setupExecutor = Executors.newSingleThreadExecutor()
-
-        tvStatus.setOnLongClickListener {
-            recalRequested = true
-            Toast.makeText(this, "Kalibrasi ulang: motor diam, tatap lurus KE JALAN", Toast.LENGTH_SHORT).show()
-            true
-        }
 
         engine = DrowsinessEngine(
             DrowsyConfig(
@@ -80,6 +98,8 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
                 twoPointCalib = TWO_POINT_CALIB
             )
         )
+        setupButtons()
+
         alarm = AlarmController(this)
         logger = DiagnosticsLogger(
             getExternalFilesDir(null), "${POSITION_TAG}_${POSE_MODE.name}_${EYE_MODE.name}",
@@ -93,6 +113,37 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         if (allPermissionsGranted()) startCamera()
         else ActivityCompat.requestPermissions(this, REQUIRED_PERMISSIONS, REQUEST_CODE_PERMISSIONS)
     }
+
+    private fun setupButtons() {
+        btnCalib.setOnClickListener {
+            recalRequest.set(RECAL_FULL)
+            toast("Kalibrasi lengkap: motor diam, tatap lurus KE JALAN. Pejamkan mata saat bunyi pertama, buka saat bunyi kedua.")
+        }
+        btnQuick.setOnClickListener {
+            if (engine.canQuickRecalibrate) {
+                recalRequest.set(RECAL_QUICK)
+                toast("Kalibrasi cepat: motor diam, tatap lurus KE JALAN ±4 detik, mata terbuka.")
+            } else {
+                toast("Kalibrasi cepat butuh satu kalibrasi lengkap yang berhasil. Tekan \"Kalibrasi\" dulu.")
+            }
+        }
+        btnViz.setOnClickListener {
+            vizOn = !vizOn
+            btnViz.text = if (vizOn) "Visual: nyala" else "Visual: mati"
+            if (vizOn) {
+                overlay.visibility = View.VISIBLE
+            } else {
+                overlay.visibility = View.GONE
+                overlay.clear()
+            }
+        }
+        btnDetail.setOnClickListener {
+            detailOn = !detailOn
+            tvDetail.visibility = if (detailOn) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 
     private fun startCamera() {
         val future = ProcessCameraProvider.getInstance(this)
@@ -154,9 +205,11 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
     // ===================== Callback MediaPipe (thread hasil, berurutan) =====================
 
     override fun onFace(landmarks: FloatArray?, imgW: Int, imgH: Int, tMs: Long, inferenceMs: Long) {
-        if (recalRequested) {
-            recalRequested = false
-            engine.recalibrate()
+        when (recalRequest.getAndSet(RECAL_NONE)) {
+            RECAL_FULL -> engine.recalibrate()
+            RECAL_QUICK -> if (!engine.recalibrateQuick()) {
+                runOnUiThread { toast("Belum ada kalibrasi lengkap: dijalankan sebagai kalibrasi lengkap.") }
+            }
         }
         val face = landmarks?.let { FacePoints.fromNormalized(it, imgW, imgH) }
         lastFaceRoi = landmarks?.let { roiOf(it) }
@@ -165,21 +218,54 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         if (r.phase != lastPhase) {
             // Bunyi penanda: mulai pejam (langkah 2) dan selesai kalibrasi (boleh buka mata / mulai jalan)
             if (r.phase == DrowsinessEngine.Phase.CALIBRATING_CLOSED || r.phase == DrowsinessEngine.Phase.RUNNING) alarm.cue()
+            if (r.phase == DrowsinessEngine.Phase.RUNNING) Log.i(TAG, "Kalibrasi selesai: ${engine.calibSummary}")
             lastPhase = r.phase
         }
         alarm.set(r.phase == DrowsinessEngine.Phase.RUNNING && r.alarm)
-        logger.record(tMs, lastIRoi, lastGamma, face, inferenceMs, r)
+        val viz = vizOn
+        logger.record(tMs, lastIRoi, lastGamma, face, inferenceMs, r, viz)
+
+        // Bitmap yang baru diproses MediaPipe masih utuh di sini: kamera tidak menulis frame baru sebelum callback ini selesai.
+        if (viz) frameBmp?.let { overlay.submit(it, overlayInfo(landmarks, r)) }
 
         if (tMs - lastUiMs >= 160) {
             lastUiMs = tMs
-            val text = uiText(r)
-            runOnUiThread { tvStatus.text = text }
+            val status = statusText(r)
+            val color = statusColor(r)
+            val detail = detailText(r)
+            val quickOk = engine.canQuickRecalibrate
+            runOnUiThread {
+                tvStatus.text = status
+                tvStatus.setBackgroundColor(color)
+                if (detailOn) tvDetail.text = detail
+                btnQuick.isEnabled = quickOk
+            }
         }
     }
 
     override fun onError(message: String) {
-        runOnUiThread { Toast.makeText(this, message, Toast.LENGTH_LONG).show() }
+        runOnUiThread { toast(message) }
     }
+
+    private fun overlayInfo(lm: FloatArray?, r: DrowsinessEngine.Result) = OverlayView.Info(
+        landmarks = lm,
+        headAxes = r.headAxes,
+        phase = r.phase,
+        eyeScore = r.eyeScore,
+        eyeEnter = engine.eye.enterThr,
+        eyeExit = engine.eye.exitThr,
+        eyeEnabled = r.eyeEnabled,
+        closedFraction = r.closedFraction,
+        voteRatio = engine.cfg.closeVoteRatio,
+        deltaPitch = r.deltaPitch,
+        nodEnter = engine.nod.effectiveEnterDeg,
+        nodMs = r.nodMs,
+        nodNeedMs = engine.cfg.nodDurationMs,
+        iRoi = lastIRoi,
+        gamma = lastGamma,
+        alarmEye = r.alarmEye,
+        alarmNod = r.alarmNod
+    )
 
     private fun roiOf(lm: FloatArray): FloatArray {
         var x0 = 1f; var y0 = 1f; var x1 = 0f; var y1 = 0f
@@ -193,34 +279,46 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         return floatArrayOf(x0, y0, x1, y1)
     }
 
-    private fun uiText(r: DrowsinessEngine.Result): String {
-        val status = when (r.phase) {
-            DrowsinessEngine.Phase.WAITING_FACE -> "Menunggu wajah... (motor diam, tatap lurus ke jalan)"
-            DrowsinessEngine.Phase.CALIBRATING -> "Kalibrasi 1/2: ${(r.calibProgress * 100).toInt()}% - tatap lurus KE JALAN, mata terbuka"
-            DrowsinessEngine.Phase.CALIBRATING_CLOSED -> "Kalibrasi 2/2: PEJAMKAN MATA sampai bunyi ${(r.calibProgress * 100).toInt()}%"
+    /** Lapis 1: satu status besar. */
+    private fun statusText(r: DrowsinessEngine.Result): String {
+        val p = (r.calibProgress * 100).toInt()
+        return when (r.phase) {
+            DrowsinessEngine.Phase.WAITING_FACE -> "Menunggu wajah · motor diam, tatap jalan"
+            DrowsinessEngine.Phase.CALIBRATING ->
+                if (r.quickCalibration) "Kalibrasi cepat $p% · tatap lurus KE JALAN"
+                else "Kalibrasi 1/2 $p% · tatap lurus KE JALAN, mata terbuka"
+            DrowsinessEngine.Phase.CALIBRATING_CLOSED -> "Kalibrasi 2/2 $p% · PEJAMKAN MATA sampai bunyi"
             DrowsinessEngine.Phase.RUNNING -> when {
-                r.alarmEye && r.alarmNod -> "BAHAYA: MATA TERPEJAM + MENUNDUK!"
-                r.alarmEye -> "BAHAYA: MATA TERPEJAM!"
-                r.alarmNod -> if (r.nodAssumed) "BAHAYA: MENUNDUK (wajah hilang)!" else "BAHAYA: MENUNDUK!"
+                r.alarmEye && r.alarmNod -> "BAHAYA: MATA TERPEJAM + MENUNDUK"
+                r.alarmEye -> "BAHAYA: MATA TERPEJAM"
+                r.alarmNod -> if (r.nodAssumed) "BAHAYA: MENUNDUK (wajah hilang)" else "BAHAYA: MENUNDUK"
                 else -> "Aman"
             }
         }
+    }
+
+    private fun statusColor(r: DrowsinessEngine.Result): Int = when (r.phase) {
+        DrowsinessEngine.Phase.WAITING_FACE -> Color.argb(153, 0, 0, 0)
+        DrowsinessEngine.Phase.CALIBRATING, DrowsinessEngine.Phase.CALIBRATING_CLOSED -> Color.argb(204, 141, 110, 0)
+        DrowsinessEngine.Phase.RUNNING -> if (r.alarm) Color.argb(230, 198, 40, 40) else Color.argb(153, 46, 125, 50)
+    }
+
+    /** Lapis 2: rincian kecil (baris pendek supaya tidak membungkus di layar sempit). */
+    private fun detailText(r: DrowsinessEngine.Result): String {
         fun f(v: Double?, d: Int = 0) = v?.let { String.format(Locale.US, "%.${d}f", it) } ?: "-"
         return buildString {
-            append(status).append('\n')
-            append("Kepala (relatif netral): P ").append(f(r.pitch)).append(" Y ").append(f(r.yaw))
-                .append(" R ").append(f(r.roll)).append(" | Δ menunduk ").append(f(r.deltaPitch, 1))
-                .append(" (ambang ").append(f(engine.nod.effectiveEnterDeg)).append("°)\n")
-            append("Posisi kamera thd wajah: az ").append(f(r.viewAz)).append("° el ").append(f(r.viewEl)).append("°\n")
-            append("Mata: ").append(r.eyeState.name).append(" skor ").append(f(r.eyeScore, 2))
-                .append(" (ambang ").append(f(engine.eye.enterThr, 2)).append(") tertutup ")
-                .append(f(r.closedFraction * 100)).append("%")
-            if (r.phase == DrowsinessEngine.Phase.RUNNING && !r.eyeEnabled) append("  [MODUL MATA NONAKTIF]")
+            append("Kepala P ").append(f(r.pitch)).append(" Y ").append(f(r.yaw)).append(" R ").append(f(r.roll))
+                .append(" | Δ ").append(f(r.deltaPitch, 1)).append('/').append(f(engine.nod.effectiveEnterDeg)).append("°\n")
+            append("Kamera az ").append(f(r.viewAz)).append("° el ").append(f(r.viewEl)).append("° | fit ")
+                .append(f(r.fitError, 3)).append('\n')
+            append("Mata ").append(r.eyeState.name).append(" skor ").append(f(r.eyeScore, 2)).append('/')
+                .append(f(engine.eye.enterThr, 2)).append(" | tutup ").append(f(r.closedFraction * 100)).append('%')
+            if (r.phase == DrowsinessEngine.Phase.RUNNING && !r.eyeEnabled) append(" [MATA NONAKTIF]")
             append('\n')
-            append("Cahaya Ī_ROI ").append(f(lastIRoi)).append(" | gamma ").append(f(lastGamma, 2))
-                .append(" | ").append(if (helper.usingGpu) "GPU" else "CPU").append('\n')
+            append("Cahaya Ī ").append(f(lastIRoi)).append(" γ ").append(f(lastGamma, 2)).append(" | ")
+                .append(if (helper.usingGpu) "GPU" else "CPU").append(" | visual ").append(if (vizOn) "nyala" else "mati")
+                .append('\n')
             append(logger.summary())
-            if (r.phase == DrowsinessEngine.Phase.RUNNING) append('\n').append(engine.calibSummary)
         }
     }
 
@@ -249,6 +347,10 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         private const val TAG = "Skripsi"
         private const val REQUEST_CODE_PERMISSIONS = 10
         private val REQUIRED_PERMISSIONS = arrayOf(Manifest.permission.CAMERA)
+
+        private const val RECAL_NONE = 0
+        private const val RECAL_FULL = 1
+        private const val RECAL_QUICK = 2
 
         // ---- Mode (usulan = HEAD_RELATIVE + POSE_COMPENSATED). Ganti untuk ablation, atau pakai ReplayMain. ----
         private val POSE_MODE = PoseMode.HEAD_RELATIVE

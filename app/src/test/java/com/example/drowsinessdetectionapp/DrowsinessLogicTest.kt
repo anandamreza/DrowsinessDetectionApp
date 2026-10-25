@@ -99,4 +99,92 @@ class DrowsinessLogicTest {
         repeat(30) { eng.update(t, null); t += 66 } // wajah hilang 2 s
         assertEquals(DrowsinessEngine.Phase.WAITING_FACE, eng.phase)
     }
+
+    // ===================== Kalibrasi ulang (tombol, v5.1) =====================
+
+    /** Kalibrasi lengkap pada posisi m: 0–4 s mata terbuka, 4–6,5 s terpejam, lalu terbuka. Mengembalikan waktu akhir. */
+    private fun runFullCalibration(eng: DrowsinessEngine, face: SyntheticFace, m: SyntheticFace.Mount, t0: Long): Long {
+        var t = t0
+        while (t - t0 <= 7000) {
+            val sec = (t - t0) / 1000.0
+            val open = if (sec >= 4.0 && sec < 6.5) 0.0 else 1.0
+            eng.update(t, pts(face.render(m, SyntheticFace.head(0.0, 0.0, 0.0), open)))
+            t += 66
+        }
+        return t
+    }
+
+    @Test
+    fun movingPhoneWithoutRecalibrationShiftsAngles() {
+        // Alasan tombol kalibrasi: setelah ponsel dipindah, "nol" lama tidak berlaku lagi.
+        val face = SyntheticFace(20, 0.6)
+        val eng = DrowsinessEngine()
+        var t = runFullCalibration(eng, face, SyntheticFace.Mount(0.0, 30.0, 0.0), 0L)
+        val moved = SyntheticFace.Mount(40.0, 25.0, 15.0)
+        var r = eng.update(t, pts(face.render(moved, SyntheticFace.head(0.0, 0.0, 0.0), 1.0)))
+        repeat(10) { t += 66; r = eng.update(t, pts(face.render(moved, SyntheticFace.head(0.0, 0.0, 0.0), 1.0))) }
+        val shift = maxOf(kotlin.math.abs(r.pitch!!), kotlin.math.abs(r.yaw!!), kotlin.math.abs(r.roll!!))
+        assertTrue("kepala lurus tetapi sudut bergeser $shift°", shift > 10.0)
+    }
+
+    @Test
+    fun quickRecalibrationAfterPhoneMovedSkipsClosedStepAndStillDetectsNod() {
+        val face = SyntheticFace(21, 0.6)
+        val eng = DrowsinessEngine()
+        val before = SyntheticFace.Mount(0.0, 30.0, 0.0)
+        val after = SyntheticFace.Mount(40.0, 25.0, 15.0) // ponsel digeser ke samping
+        var t = runFullCalibration(eng, face, before, 0L)
+        assertEquals(DrowsinessEngine.Phase.RUNNING, eng.phase)
+        val c = eng.eye.closedRatio
+        assertTrue("langkah mata terpejam pada kalibrasi lengkap harus berhasil", !c.isNaN())
+        assertTrue(eng.canQuickRecalibrate)
+
+        assertTrue(eng.recalibrateQuick())
+        var sawClosedStep = false
+        val tq = t
+        while (t - tq <= 5000) {
+            val r = eng.update(t, pts(face.render(after, SyntheticFace.head(0.0, 0.0, 0.0), 1.0)))
+            if (r.phase == DrowsinessEngine.Phase.CALIBRATING_CLOSED) sawClosedStep = true
+            if (r.phase == DrowsinessEngine.Phase.CALIBRATING) assertTrue(r.quickCalibration)
+            t += 66
+        }
+        assertTrue("kalibrasi cepat tidak boleh meminta mata terpejam", !sawClosedStep)
+        assertEquals(DrowsinessEngine.Phase.RUNNING, eng.phase)
+        assertEquals(c, eng.eye.closedRatio, 1e-12)
+        assertEquals((1.0 + c) / 2, eng.eye.enterThr, 1e-9)
+
+        // Pada posisi baru: lurus = aman, menunduk 30° selama 3 s = alarm
+        var nodHit = false
+        var falseNod = false
+        val tn = t
+        while (t - tn <= 8000) {
+            val sec = (t - tn) / 1000.0
+            val pitch = if (sec >= 3 && sec < 6) 30.0 else 0.0
+            val r = eng.update(t, pts(face.render(after, SyntheticFace.head(pitch, 0.0, 0.0), 1.0)))
+            if (r.alarmNod && sec >= 3 && sec < 7.5) nodHit = true
+            if (r.alarmNod && sec < 3) falseNod = true
+            t += 66
+        }
+        assertTrue("menunduk di posisi baru tidak terdeteksi", nodHit)
+        assertTrue("posisi baru terbaca menunduk", !falseNod)
+    }
+
+    @Test
+    fun quickRecalibrationWithoutPriorFullFallsBackToFull() {
+        val eng = DrowsinessEngine()
+        assertTrue(!eng.canQuickRecalibrate)
+        assertTrue(!eng.recalibrateQuick())
+        val face = SyntheticFace(22, 0.6)
+        val m = SyntheticFace.Mount(0.0, 30.0, 0.0)
+        var sawClosedStep = false
+        var t = 0L
+        while (t <= 7000) {
+            val sec = t / 1000.0
+            val open = if (sec >= 4.0 && sec < 6.5) 0.0 else 1.0
+            val r = eng.update(t, pts(face.render(m, SyntheticFace.head(0.0, 0.0, 0.0), open)))
+            if (r.phase == DrowsinessEngine.Phase.CALIBRATING_CLOSED) sawClosedStep = true
+            t += 66
+        }
+        assertTrue("tanpa kalibrasi lengkap sebelumnya, langkah mata terpejam harus tetap ada", sawClosedStep)
+    }
 }

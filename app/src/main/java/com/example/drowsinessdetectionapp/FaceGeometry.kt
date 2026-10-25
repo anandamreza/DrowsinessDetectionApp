@@ -103,7 +103,12 @@ class HeadState(
     val earRightComp: Double,
     val earLeftComp: Double,
     /** Galat RMS Procrustes relatif terhadap lebar mata-ke-mata (indikator landmark rusak). */
-    val fitError: Double
+    val fitError: Double,
+    /**
+     * Kerangka kepala SEKARANG di koordinat kamera, row-major 3x3, kolom = sumbu kepala
+     * (x: mata kanan -> kiri subjek, y: ke dagu, z: masuk ke wajah). Hanya untuk visualisasi.
+     */
+    val headFrame: DoubleArray
 )
 
 /** Konfigurasi gerbang sudut pandang mata. */
@@ -160,7 +165,8 @@ class NeutralModel private constructor(
             earLeft2d = Geo.ear2d(f, FaceIdx.LEFT_EYE),
             earRightComp = if (rightOk) compensated(f, FaceIdx.RIGHT_EYE, rightAxes, ht) else Double.NaN,
             earLeftComp = if (leftOk) compensated(f, FaceIdx.LEFT_EYE, leftAxes, ht) else Double.NaN,
-            fitError = fitErr
+            fitError = fitErr,
+            headFrame = ht
         )
     }
 

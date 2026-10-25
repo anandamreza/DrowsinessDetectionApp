@@ -19,7 +19,7 @@ class DiagnosticsLogger(dir: File?, tag: String, enableCsv: Boolean, enableLandm
         private const val WIN = 60
         private const val HEADER =
             "tMs,phase,iRoi,gamma,face,inferMs,pitch,yaw,roll,dPitch,viewAz,viewEl,fitErr," +
-                "earR,earL,eyeScore,eyeState,closedFrac,nodMs,alarmNod,alarmEye"
+                "earR,earL,eyeScore,eyeState,closedFrac,nodMs,alarmNod,alarmEye,viz"
     }
 
     private var csv: BufferedWriter? = null
@@ -52,7 +52,9 @@ class DiagnosticsLogger(dir: File?, tag: String, enableCsv: Boolean, enableLandm
 
     fun record(
         tMs: Long, iRoi: Double, gamma: Double, face: FacePoints?, inferMs: Long,
-        r: DrowsinessEngine.Result
+        r: DrowsinessEngine.Result,
+        /** true bila overlay visualisasi sedang menyala (untuk mengukur bebannya: bandingkan FPS/latensi viz=0 vs 1). */
+        viz: Boolean = false
     ) {
         ringT[idx] = tMs
         ringFace[idx] = face != null
@@ -86,6 +88,7 @@ class DiagnosticsLogger(dir: File?, tag: String, enableCsv: Boolean, enableLandm
                 sb.append(num(r.eyeScore, 2)).append(',').append(r.eyeState.name).append(',')
                 sb.append(num(r.closedFraction, 2)).append(',').append(r.nodMs).append(',')
                 sb.append(if (r.alarmNod) 1 else 0).append(',').append(if (r.alarmEye) 1 else 0)
+                sb.append(',').append(if (viz) 1 else 0)
                 w.write(sb.toString()); w.newLine()
             } catch (e: Exception) { lastError = e.message; csv = null }
         }

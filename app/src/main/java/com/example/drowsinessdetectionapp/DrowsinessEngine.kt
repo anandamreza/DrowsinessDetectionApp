@@ -333,11 +333,19 @@ class EyeClosureDetector(private val cfg: DrowsyConfig) {
         if (rel.size < cfg.minEyeSamples / 2) return false
         val c = percentile(rel, 50.0)
         if (c > 1.0 - cfg.minClosedRatioGap) return false
+        applyClosedRatio(c)
+        return true
+    }
+
+    /**
+     * Pasang ambang dari rasio tertutup/terbuka c: ambang masuk = titik tengah (1 + c) / 2.
+     * Dipakai langkah 2 kalibrasi lengkap, dan oleh kalibrasi cepat (c dari kalibrasi lengkap sebelumnya).
+     */
+    fun applyClosedRatio(c: Double) {
         closedRatio = c
         enterThr = ((1.0 + c) / 2).coerceIn(cfg.closeEnterFloor, 0.92)
         exitThr = minOf(0.97, enterThr + 0.08)
         summary += String.format(Locale.US, " | tutup/buka=%.2f -> ambang %.2f/%.2f", c, enterThr, exitThr)
-        return true
     }
 
     private fun describe(v: List<Double>, rOpen: Double): String =
@@ -435,7 +443,11 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
         val closedFraction: Double,
         val eyeEnabled: Boolean,
         val alarmNod: Boolean,
-        val alarmEye: Boolean
+        val alarmEye: Boolean,
+        /** Kerangka kepala sekarang (row-major 3x3, kolom = sumbu) untuk visualisasi; null bila belum ada pose. */
+        val headAxes: DoubleArray? = null,
+        /** true selama kalibrasi yang sedang berjalan adalah kalibrasi cepat. */
+        val quickCalibration: Boolean = false
     ) {
         val alarm: Boolean get() = alarmNod || alarmEye
     }
@@ -458,8 +470,34 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
     private val closedB = ArrayList<Double>()
     private var openMean = 0.3 // rata-rata baseline EAR terbuka kedua mata (untuk konversi koefisien dynamic threshold)
 
-    /** Panggil dari thread yang sama dengan update(). */
-    fun recalibrate() = restartCalibration()
+    /**
+     * Rasio EAR tertutup/terbuka yang akan dipakai ulang oleh kalibrasi cepat yang sedang berjalan;
+     * NaN = kalibrasi lengkap. Tidak di-reset oleh restartCalibration() internal (mis. wajah hilang saat kalibrasi),
+     * supaya kalibrasi cepat tetap cepat walau sempat terulang.
+     */
+    private var quickClosedRatio = Double.NaN
+
+    /** true bila kalibrasi cepat bisa dipakai: sudah pernah ada kalibrasi lengkap dengan langkah mata tertutup yang berhasil. */
+    val canQuickRecalibrate: Boolean get() = !eye.closedRatio.isNaN() || !quickClosedRatio.isNaN()
+
+    /** Kalibrasi ULANG LENGKAP (langkah 1 mata terbuka + langkah 2 mata terpejam). Panggil dari thread update(). */
+    fun recalibrate() {
+        quickClosedRatio = Double.NaN
+        restartCalibration()
+    }
+
+    /**
+     * Kalibrasi ulang CEPAT: hanya langkah 1 (±4 s, mata terbuka, tatap jalan). Pose netral, sumbu mata, dan EAR terbuka
+     * diukur ulang; rasio tertutup/terbuka diambil dari kalibrasi lengkap sebelumnya (ciri wajah, tidak bergantung
+     * posisi ponsel). Cocok setelah ponsel dipindah.
+     * @return false bila belum pernah ada kalibrasi lengkap yang berhasil -> berjalan sebagai kalibrasi lengkap.
+     */
+    fun recalibrateQuick(): Boolean {
+        val c = if (!quickClosedRatio.isNaN()) quickClosedRatio else eye.closedRatio
+        restartCalibration()
+        quickClosedRatio = c
+        return !c.isNaN()
+    }
 
     private fun restartCalibration() {
         phase = Phase.WAITING_FACE
@@ -585,7 +623,9 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
             closedFraction = eye.closedFraction,
             eyeEnabled = eye.enabled,
             alarmNod = running && nod.isAlarm(tMs),
-            alarmEye = running && eye.isAlarm(tMs)
+            alarmEye = running && eye.isAlarm(tMs),
+            headAxes = state?.headFrame,
+            quickCalibration = !running && !quickClosedRatio.isNaN()
         )
     }
 
@@ -627,7 +667,17 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
             if (eye.enabled) "AKTIF" else "NONAKTIF", eye.enterThr, eye.exitThr
         )
         calibFrames.clear()
-        if (cfg.twoPointCalib && eye.enabled) {
+        val quickC = quickClosedRatio
+        quickClosedRatio = Double.NaN
+        if (!quickC.isNaN()) {
+            // Kalibrasi cepat: lewati langkah mata terpejam, pakai rasio tutup/buka dari kalibrasi lengkap terakhir.
+            if (eye.enabled) eye.applyClosedRatio(quickC)
+            calibSummary += String.format(
+                Locale.US, " | kalibrasi CEPAT: rasio tutup/buka lama %.2f -> ambang mata %.2f/%.2f",
+                quickC, eye.enterThr, eye.exitThr
+            )
+            phase = Phase.RUNNING
+        } else if (cfg.twoPointCalib && eye.enabled) {
             phase = Phase.CALIBRATING_CLOSED
             closedStartMs = lastFaceMs
         } else {
