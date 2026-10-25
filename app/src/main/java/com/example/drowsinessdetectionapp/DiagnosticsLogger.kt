@@ -95,6 +95,16 @@ class DiagnosticsLogger(dir: File?, tag: String, enableCsv: Boolean, enableLandm
         if (++rows % 30 == 0) { csv?.flush(); lm?.flush() }
     }
 
+    /**
+     * Catat masukan pengguna (tombol) ke lm_*.csv sebagai baris "#EV,tMs,NAMA" SEBELUM frame dengan tMs yang sama,
+     * supaya ReplayMain bisa menekan "tombol" yang sama pada frame yang sama. NAMA: START_FULL, START_QUICK, CANCEL.
+     */
+    fun event(tMs: Long, name: String) {
+        lm?.let { w ->
+            try { w.write("#EV,$tMs,$name"); w.newLine() } catch (e: Exception) { lastError = e.message; lm = null }
+        }
+    }
+
     private fun num(v: Double?, digits: Int): String =
         if (v == null || v.isNaN()) "" else String.format(Locale.US, "%.${digits}f", v)
 

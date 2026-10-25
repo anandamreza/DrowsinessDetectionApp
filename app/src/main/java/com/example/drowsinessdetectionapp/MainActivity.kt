@@ -34,6 +34,13 @@ import java.util.concurrent.atomic.AtomicInteger
  *   CameraX (RGBA) -> putar ke tegak -> LightGate (gamma adaptif bila gelap) -> MediaPipe (async, maks 1 frame)
  *   -> FacePoints -> DrowsinessEngine -> alarm + UI + log (+ OverlayView bila tombol Visual menyala).
  *
+ * Perubahan v5.3 (alur mulai):
+ *  - Tidak ada kalibrasi otomatis. Layar awal: pratinjau kamera digelapkan + teks + tombol "Mulai kalibrasi".
+ *    MediaPipe belum berjalan di layar awal (tanpa beban baterai/panas).
+ *  - Setiap kalibrasi (awal, Kalibrasi, Kalib. cepat) didahului hitung mundur 3-2-1 berbunyi, dengan tombol Batal.
+ *  - Rincian, tombol, dan visualisasi baru tampil setelah kalibrasi selesai.
+ *  - Tombol dicatat ke lm_*.csv (#EV) supaya ReplayMain bisa memutar ulang dengan titik mulai kalibrasi yang sama.
+ *
  * Perubahan v5.1 (tampilan saja, logika deteksi sama dengan v5):
  *  - Tombol "Kalibrasi" (lengkap: mata terbuka lalu terpejam) dan "Kalib. cepat" (mata terbuka saja, setelah ponsel dipindah).
  *  - Tombol "Visual": overlay titik MediaPipe, sumbu kepala, batang EAR/menunduk/cahaya. Default mati.
@@ -50,6 +57,14 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
     private lateinit var btnQuick: Button
     private lateinit var btnViz: Button
     private lateinit var btnDetail: Button
+    private lateinit var bottomPanel: View
+    private lateinit var introPanel: View
+    private lateinit var tvIntroNote: TextView
+    private lateinit var btnStart: Button
+    private lateinit var countdownPanel: View
+    private lateinit var tvCountdown: TextView
+    private lateinit var tvCountdownHint: TextView
+    private lateinit var btnCancel: Button
     private lateinit var cameraExecutor: ExecutorService
     private lateinit var setupExecutor: ExecutorService
 
@@ -68,6 +83,12 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
     /** Permintaan kalibrasi dari tombol (thread UI), dieksekusi di thread hasil MediaPipe bersama engine.update(). */
     private val recalRequest = AtomicInteger(RECAL_NONE)
     @Volatile private var vizOn = false
+    /** false di layar awal: frame kamera tidak dikirim ke MediaPipe. */
+    @Volatile private var analysisOn = false
+    /** Fase terakhir yang dilihat thread hasil (dibaca thread UI saat Batal ditekan sebelum frame pertama). */
+    @Volatile private var phaseSeen = DrowsinessEngine.Phase.IDLE
+    private var lastCountdownSec = 0
+    private var uiMode = UiMode.INTRO
     private var detailOn = true
     @Volatile private var lastIRoi = 0.0
     @Volatile private var lastGamma = 1.0
@@ -88,6 +109,14 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         btnQuick = findViewById(R.id.btnQuick)
         btnViz = findViewById(R.id.btnViz)
         btnDetail = findViewById(R.id.btnDetail)
+        bottomPanel = findViewById(R.id.bottomPanel)
+        introPanel = findViewById(R.id.introPanel)
+        tvIntroNote = findViewById(R.id.tvIntroNote)
+        btnStart = findViewById(R.id.btnStart)
+        countdownPanel = findViewById(R.id.countdownPanel)
+        tvCountdown = findViewById(R.id.tvCountdown)
+        tvCountdownHint = findViewById(R.id.tvCountdownHint)
+        btnCancel = findViewById(R.id.btnCancel)
         cameraExecutor = Executors.newSingleThreadExecutor()
         setupExecutor = Executors.newSingleThreadExecutor()
 
@@ -95,10 +124,13 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
             DrowsyConfig(
                 poseMode = POSE_MODE,
                 eyeMode = EYE_MODE,
-                twoPointCalib = TWO_POINT_CALIB
+                twoPointCalib = TWO_POINT_CALIB,
+                manualStart = true,
+                countdownMs = COUNTDOWN_MS
             )
         )
         setupButtons()
+        applyUi(UiMode.INTRO)
 
         alarm = AlarmController(this)
         logger = DiagnosticsLogger(
@@ -115,22 +147,27 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
     }
 
     private fun setupButtons() {
-        btnCalib.setOnClickListener {
-            recalRequest.set(RECAL_FULL)
-            toast("Kalibrasi lengkap: motor diam, tatap lurus KE JALAN. Pejamkan mata saat bunyi pertama, buka saat bunyi kedua.")
-        }
+        btnStart.setOnClickListener { requestStart(RECAL_FULL) }
+        btnCalib.setOnClickListener { requestStart(RECAL_FULL) }
         btnQuick.setOnClickListener {
-            if (engine.canQuickRecalibrate) {
-                recalRequest.set(RECAL_QUICK)
-                toast("Kalibrasi cepat: motor diam, tatap lurus KE JALAN ±4 detik, mata terbuka.")
+            if (engine.canQuickRecalibrate) requestStart(RECAL_QUICK)
+            else toast("Kalibrasi cepat butuh satu kalibrasi lengkap yang berhasil. Tekan \"Kalibrasi\" dulu.")
+        }
+        btnCancel.setOnClickListener {
+            // Belum sampai ke mesin (frame pertama belum selesai diproses)? Batalkan langsung di sini.
+            val notSent = recalRequest.compareAndSet(RECAL_FULL, RECAL_NONE) ||
+                recalRequest.compareAndSet(RECAL_QUICK, RECAL_NONE)
+            if (notSent) {
+                if (phaseSeen == DrowsinessEngine.Phase.RUNNING) applyUi(UiMode.RUNNING)
+                else { analysisOn = false; applyUi(UiMode.INTRO) }
             } else {
-                toast("Kalibrasi cepat butuh satu kalibrasi lengkap yang berhasil. Tekan \"Kalibrasi\" dulu.")
+                recalRequest.set(RECAL_CANCEL)
             }
         }
         btnViz.setOnClickListener {
             vizOn = !vizOn
             btnViz.text = if (vizOn) "Visual: nyala" else "Visual: mati"
-            if (vizOn) {
+            if (vizOn && uiMode == UiMode.RUNNING) {
                 overlay.visibility = View.VISIBLE
             } else {
                 overlay.visibility = View.GONE
@@ -141,6 +178,40 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
             detailOn = !detailOn
             tvDetail.visibility = if (detailOn) View.VISIBLE else View.GONE
         }
+    }
+
+    /** Tombol kalibrasi apa pun: tampilkan panel hitung mundur dan nyalakan analisis. Hitung mundur dimulai di frame berikutnya. */
+    private fun requestStart(kind: Int) {
+        tvIntroNote.visibility = View.GONE
+        recalRequest.set(kind)
+        analysisOn = true
+        applyUi(UiMode.PREPARING)
+    }
+
+    /** Tampilan per tahap. Dipanggil di thread UI. */
+    private fun applyUi(mode: UiMode) {
+        uiMode = mode
+        fun show(v: View, on: Boolean) { v.visibility = if (on) View.VISIBLE else View.GONE }
+        show(introPanel, mode == UiMode.INTRO)
+        show(countdownPanel, mode == UiMode.PREPARING || mode == UiMode.COUNTDOWN)
+        show(tvStatus, mode == UiMode.CALIBRATING || mode == UiMode.RUNNING)
+        show(bottomPanel, mode == UiMode.RUNNING)
+        show(tvDetail, detailOn)
+        val vizVisible = mode == UiMode.RUNNING && vizOn
+        show(overlay, vizVisible)
+        if (!vizVisible) overlay.clear()
+        if (mode == UiMode.PREPARING) {
+            tvCountdown.text = "…"
+            tvCountdownHint.text = "Menyiapkan kamera…"
+        }
+    }
+
+    private fun uiModeFor(p: DrowsinessEngine.Phase): UiMode = when (p) {
+        DrowsinessEngine.Phase.IDLE -> UiMode.INTRO
+        DrowsinessEngine.Phase.COUNTDOWN -> UiMode.COUNTDOWN
+        DrowsinessEngine.Phase.WAITING_FACE, DrowsinessEngine.Phase.CALIBRATING,
+        DrowsinessEngine.Phase.CALIBRATING_CLOSED -> UiMode.CALIBRATING
+        DrowsinessEngine.Phase.RUNNING -> UiMode.RUNNING
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
@@ -169,7 +240,7 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
     private fun analyze(proxy: ImageProxy) {
         try {
             val now = android.os.SystemClock.uptimeMillis()
-            if (helper.isBusy() || now - lastSentMs < 1000L / MAX_FPS) return
+            if (!analysisOn || helper.isBusy() || now - lastSentMs < 1000L / MAX_FPS) return
             val src = proxy.toBitmap()
             val bmp = uprightCopy(src, proxy.imageInfo.rotationDegrees)
             src.recycle()
@@ -205,30 +276,73 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
     // ===================== Callback MediaPipe (thread hasil, berurutan) =====================
 
     override fun onFace(landmarks: FloatArray?, imgW: Int, imgH: Int, tMs: Long, inferenceMs: Long) {
+        // Tombol dicatat ke lm_*.csv SEBELUM frame ini, lalu dijalankan pada frame yang sama (bisa diputar ulang).
         when (recalRequest.getAndSet(RECAL_NONE)) {
-            RECAL_FULL -> engine.recalibrate()
-            RECAL_QUICK -> if (!engine.recalibrateQuick()) {
-                runOnUiThread { toast("Belum ada kalibrasi lengkap: dijalankan sebagai kalibrasi lengkap.") }
+            RECAL_FULL -> { logger.event(tMs, "START_FULL"); engine.startCountdown(tMs, quick = false) }
+            RECAL_QUICK -> {
+                logger.event(tMs, "START_QUICK")
+                if (!engine.startCountdown(tMs, quick = true)) {
+                    runOnUiThread { toast("Belum ada kalibrasi lengkap: dijalankan sebagai kalibrasi lengkap.") }
+                }
             }
+            RECAL_CANCEL -> { logger.event(tMs, "CANCEL"); engine.cancelCountdown() }
         }
         val face = landmarks?.let { FacePoints.fromNormalized(it, imgW, imgH) }
         lastFaceRoi = landmarks?.let { roiOf(it) }
 
         val r = engine.update(tMs, face)
+        phaseSeen = r.phase
+        val notice = engine.consumeNotice()
         if (r.phase != lastPhase) {
-            // Bunyi penanda: mulai pejam (langkah 2) dan selesai kalibrasi (boleh buka mata / mulai jalan)
-            if (r.phase == DrowsinessEngine.Phase.CALIBRATING_CLOSED || r.phase == DrowsinessEngine.Phase.RUNNING) alarm.cue()
-            if (r.phase == DrowsinessEngine.Phase.RUNNING) Log.i(TAG, "Kalibrasi selesai: ${engine.calibSummary}")
+            // Bunyi penanda: mulai langkah 1 (setelah 3-2-1), mulai pejam (langkah 2), selesai kalibrasi.
+            // Tidak berbunyi saat Batal kembali ke deteksi.
+            val fromCountdown = lastPhase == DrowsinessEngine.Phase.COUNTDOWN
+            if (r.phase == DrowsinessEngine.Phase.CALIBRATING ||
+                r.phase == DrowsinessEngine.Phase.CALIBRATING_CLOSED ||
+                (r.phase == DrowsinessEngine.Phase.RUNNING && !fromCountdown)) alarm.cue()
+            if (r.phase == DrowsinessEngine.Phase.RUNNING && !fromCountdown) Log.i(TAG, "Kalibrasi selesai: ${engine.calibSummary}")
+            if (r.phase == DrowsinessEngine.Phase.IDLE) analysisOn = false // kembali ke layar awal: MediaPipe berhenti
+            lastCountdownSec = 0
             lastPhase = r.phase
+            val mode = uiModeFor(r.phase)
+            val status = statusText(r)
+            val color = statusColor(r)
+            runOnUiThread {
+                applyUi(mode)
+                tvStatus.text = status
+                tvStatus.setBackgroundColor(color)
+            }
+        }
+        if (notice != null) {
+            Log.i(TAG, notice)
+            runOnUiThread {
+                toast(notice)
+                tvIntroNote.text = notice
+                tvIntroNote.visibility = View.VISIBLE
+            }
+        }
+        if (r.phase == DrowsinessEngine.Phase.COUNTDOWN) {
+            if (r.countdownSec != lastCountdownSec) {
+                lastCountdownSec = r.countdownSec
+                alarm.tick()
+            }
+            val sec = r.countdownSec.toString()
+            val hint = if (r.faceSeen) "Tatap lurus ke jalan, mata terbuka" else "Wajah belum terlihat: atur posisi ponsel"
+            runOnUiThread {
+                tvCountdown.text = sec
+                tvCountdownHint.text = hint
+            }
         }
         alarm.set(r.phase == DrowsinessEngine.Phase.RUNNING && r.alarm)
         val viz = vizOn
         logger.record(tMs, lastIRoi, lastGamma, face, inferenceMs, r, viz)
 
         // Bitmap yang baru diproses MediaPipe masih utuh di sini: kamera tidak menulis frame baru sebelum callback ini selesai.
-        if (viz) frameBmp?.let { overlay.submit(it, overlayInfo(landmarks, r)) }
+        if (viz && r.phase == DrowsinessEngine.Phase.RUNNING) frameBmp?.let { overlay.submit(it, overlayInfo(landmarks, r)) }
 
-        if (tMs - lastUiMs >= 160) {
+        val calibOrRun = r.phase == DrowsinessEngine.Phase.RUNNING || r.phase == DrowsinessEngine.Phase.CALIBRATING ||
+            r.phase == DrowsinessEngine.Phase.CALIBRATING_CLOSED || r.phase == DrowsinessEngine.Phase.WAITING_FACE
+        if (calibOrRun && tMs - lastUiMs >= 160) {
             lastUiMs = tMs
             val status = statusText(r)
             val color = statusColor(r)
@@ -284,6 +398,8 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
     private fun statusText(r: DrowsinessEngine.Result): String {
         val p = (r.calibProgress * 100).toInt()
         return when (r.phase) {
+            DrowsinessEngine.Phase.IDLE -> ""
+            DrowsinessEngine.Phase.COUNTDOWN -> "Bersiap ${r.countdownSec}"
             DrowsinessEngine.Phase.WAITING_FACE -> "Menunggu wajah · motor diam, tatap jalan"
             DrowsinessEngine.Phase.CALIBRATING ->
                 if (r.quickCalibration) "Kalibrasi cepat $p% · tatap lurus KE JALAN"
@@ -299,6 +415,7 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
     }
 
     private fun statusColor(r: DrowsinessEngine.Result): Int = when (r.phase) {
+        DrowsinessEngine.Phase.IDLE, DrowsinessEngine.Phase.COUNTDOWN,
         DrowsinessEngine.Phase.WAITING_FACE -> Color.argb(153, 0, 0, 0)
         DrowsinessEngine.Phase.CALIBRATING, DrowsinessEngine.Phase.CALIBRATING_CLOSED -> Color.argb(204, 141, 110, 0)
         DrowsinessEngine.Phase.RUNNING -> if (r.alarm) Color.argb(230, 198, 40, 40) else Color.argb(153, 46, 125, 50)
@@ -353,6 +470,10 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         private const val RECAL_NONE = 0
         private const val RECAL_FULL = 1
         private const val RECAL_QUICK = 2
+        private const val RECAL_CANCEL = 3
+
+        /** Lama hitung mundur sebelum kalibrasi. Naikkan ke 5000 bila pada uji nyata terasa terburu-buru. */
+        private const val COUNTDOWN_MS = 3000L
 
         // ---- Mode (usulan = HEAD_RELATIVE + POSE_COMPENSATED). Ganti untuk ablation, atau pakai ReplayMain. ----
         private val POSE_MODE = PoseMode.HEAD_RELATIVE
@@ -371,3 +492,6 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         private const val ENABLE_LANDMARK_LOG = true
     }
 }
+
+/** Tahap tampilan layar. PREPARING = tombol sudah ditekan, menunggu frame pertama sebelum hitung mundur. */
+private enum class UiMode { INTRO, PREPARING, COUNTDOWN, CALIBRATING, RUNNING }

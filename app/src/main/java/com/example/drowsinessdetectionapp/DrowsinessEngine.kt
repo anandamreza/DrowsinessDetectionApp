@@ -21,6 +21,10 @@ import kotlin.math.floor
  *
  * Mode mata usulan = POSE_COMPENSATED (EAR 2D × faktor pemendekan perspektif dari rotasi kepala).
  *
+ * v5.3 (manualStart = true, dipakai aplikasi): tidak ada kalibrasi otomatis. Fase IDLE sampai tombol ditekan ->
+ * COUNTDOWN 3 s -> langkah 1 (500 ms awal dibuang) -> langkah 2 -> RUNNING. Gagal (wajah hilang/kurang) -> IDLE + pesan.
+ * manualStart = false (default) = perilaku v5.2, dipakai simulasi dan rekaman lama.
+ *
  * Mode pembanding (ablation, Bab 4):
  *  - EyeMode.DEROTATED_3D  : de-rotasi 3D penuh titik kelopak (memakai z kelopak; kalah di simulasi karena derau z).
  *  - PoseMode.EULER_OFFSET : sudut Euler kerangka kamera dikurangi offset kalibrasi (cara lama / paper pembanding).
@@ -50,6 +54,15 @@ data class DrowsyConfig(
     val closedCalibMs: Long = 2500L,    // durasi langkah 2 (termasuk jeda reaksi)
     val closedGraceMs: Long = 600L,     // sampel 600 ms pertama langkah 2 diabaikan (waktu reaksi menutup mata)
     val minClosedRatioGap: Double = 0.10, // level tertutup harus <= 1 - ini (relatif terbuka) agar dipakai
+
+    // ---- Mulai manual (v5.3): kalibrasi hanya dimulai lewat tombol, didahului hitung mundur ----
+    // false = perilaku lama (kalibrasi otomatis saat wajah pertama terlihat); dipakai simulasi & rekaman lama.
+    val manualStart: Boolean = false,
+    val countdownMs: Long = 3000L,      // hitung mundur 3-2-1 setelah tombol ditekan
+    // Hanya mode manual: sampel 500 ms pertama langkah 1 dibuang (kepala masih bergerak kembali ke posisi lurus
+    // setelah menunduk menekan tombol). Durasi pengumpulan sampel tetap calibMs. Di simulasi efeknya kecil (< 1°)
+    // karena median/P70 sudah kebal frame awal; ini margin tambahan.
+    val calibSettleMs: Long = 500L,
 
     // ---- Menunduk (head nodding) ----
     val pitchAlpha: Double = 0.3,       // EMA setelah median
@@ -291,7 +304,7 @@ class EyeClosureDetector(private val cfg: DrowsyConfig) {
         resetTemporal()
     }
 
-    private fun resetTemporal() {
+    fun resetTemporal() {
         state = EyeState.UNKNOWN
         score = Double.NaN
         lastValidMs = NONE
@@ -425,7 +438,12 @@ class EyeClosureDetector(private val cfg: DrowsyConfig) {
 // =====================================================================
 class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
 
-    enum class Phase { WAITING_FACE, CALIBRATING, CALIBRATING_CLOSED, RUNNING }
+    /**
+     * IDLE      : (mode manual) belum dikalibrasi / kalibrasi gagal atau dibatalkan; menunggu tombol. Frame diabaikan.
+     * COUNTDOWN : (mode manual) hitung mundur setelah tombol ditekan. Deteksi berhenti, kalibrasi lama masih disimpan.
+     * WAITING_FACE : (mode otomatis lama) menunggu wajah pertama untuk memulai kalibrasi.
+     */
+    enum class Phase { IDLE, COUNTDOWN, WAITING_FACE, CALIBRATING, CALIBRATING_CLOSED, RUNNING }
 
     class Result(
         val phase: Phase,
@@ -453,7 +471,11 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
         /** true selama kalibrasi yang sedang berjalan adalah kalibrasi cepat. */
         val quickCalibration: Boolean = false,
         /** Alasan kedua mata tak terukur pada frame ini (untuk layar); null bila terukur atau belum dikalibrasi. */
-        val eyeNote: String? = null
+        val eyeNote: String? = null,
+        /** Sisa hitung mundur dalam detik bulat (3, 2, 1); 0 di luar fase COUNTDOWN. */
+        val countdownSec: Int = 0,
+        /** true bila frame ini berisi wajah (untuk petunjuk "wajah terlihat" saat hitung mundur). */
+        val faceSeen: Boolean = false
     ) {
         val alarm: Boolean get() = alarmNod || alarmEye
     }
@@ -461,7 +483,7 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
     val nod = PitchNodDetector(cfg)
     val eye = EyeClosureDetector(cfg)
 
-    var phase = Phase.WAITING_FACE
+    var phase = if (cfg.manualStart) Phase.IDLE else Phase.WAITING_FACE
         private set
     var calibSummary = ""
         private set
@@ -475,6 +497,56 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
     private val closedA = ArrayList<Double>()
     private val closedB = ArrayList<Double>()
     private var openMean = 0.3 // rata-rata baseline EAR terbuka kedua mata (untuk konversi koefisien dynamic threshold)
+
+    // ---- Hitung mundur (mode manual) ----
+    private var countdownStartMs = NONE
+    private var countdownLastFaceMs = NONE
+    private var countdownQuick = false
+    private var phaseBeforeCountdown = Phase.IDLE
+    private var notice: String? = null
+
+    /** Pesan sekali-tampil untuk pengguna (kalibrasi gagal/dibatalkan); null bila tidak ada. Dibaca lalu dihapus. */
+    fun consumeNotice(): String? = notice.also { notice = null }
+
+    /**
+     * Mode manual: tombol kalibrasi ditekan. Mulai hitung mundur cfg.countdownMs; kalibrasi baru dimulai sesudahnya,
+     * dan hanya bila wajah terlihat pada detik terakhir hitung mundur. Kalibrasi lama (bila ada) TIDAK dihapus sampai
+     * kalibrasi baru benar-benar dimulai, sehingga [cancelCountdown] bisa kembali ke deteksi.
+     * @param quick kalibrasi cepat (hanya langkah mata terbuka); diabaikan bila belum pernah ada kalibrasi lengkap.
+     * @return true bila permintaan kalibrasi cepat dipenuhi (selalu true untuk kalibrasi lengkap).
+     */
+    fun startCountdown(tMs: Long, quick: Boolean): Boolean {
+        val quickOk = quick && canQuickRecalibrate
+        if (phase == Phase.RUNNING) {
+            phaseBeforeCountdown = Phase.RUNNING
+        } else if (phase != Phase.COUNTDOWN) {
+            restartCalibration() // kalibrasi setengah jalan / gagal: buang
+            phaseBeforeCountdown = Phase.IDLE
+        }
+        phase = Phase.COUNTDOWN
+        countdownStartMs = tMs
+        countdownLastFaceMs = NONE
+        countdownQuick = quickOk
+        return quickOk || !quick
+    }
+
+    /** Tombol Batal saat hitung mundur: kembali ke deteksi (bila sudah pernah dikalibrasi) atau ke layar awal. */
+    fun cancelCountdown() {
+        if (phase != Phase.COUNTDOWN) return
+        phase = phaseBeforeCountdown
+        if (phase == Phase.RUNNING) {
+            nod.resetTemporal()
+            eye.resetTemporal()
+        }
+        countdownStartMs = NONE
+    }
+
+    private fun failToIdle(msg: String) {
+        restartCalibration()
+        quickClosedRatio = Double.NaN
+        phase = Phase.IDLE
+        notice = msg
+    }
 
     /**
      * Rasio EAR tertutup/terbuka yang akan dipakai ulang oleh kalibrasi cepat yang sedang berjalan;
@@ -506,7 +578,7 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
     }
 
     private fun restartCalibration() {
-        phase = Phase.WAITING_FACE
+        phase = if (cfg.manualStart) Phase.IDLE else Phase.WAITING_FACE
         calibStartMs = NONE
         calibFrames.clear()
         closedStartMs = NONE
@@ -580,10 +652,29 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
     fun update(tMs: Long, face: FacePoints?): Result {
         if (face != null) lastFaceMs = tMs
 
-        if (phase == Phase.WAITING_FACE && face != null) {
+        if (phase == Phase.WAITING_FACE && face != null && !cfg.manualStart) {
             phase = Phase.CALIBRATING
             calibStartMs = tMs
         }
+
+        if (phase == Phase.COUNTDOWN) {
+            if (face != null) countdownLastFaceMs = tMs
+            if (tMs - countdownStartMs >= cfg.countdownMs) {
+                val faceRecent = countdownLastFaceMs != NONE && tMs - countdownLastFaceMs <= cfg.faceLostResetMs
+                if (!faceRecent) {
+                    // Jangan kalibrasi tanpa wajah. Kalibrasi lama (bila ada) tetap dipakai.
+                    cancelCountdown()
+                    notice = "Wajah tidak terlihat saat hitung mundur selesai. Atur posisi ponsel lalu ulangi."
+                } else {
+                    if (countdownQuick) recalibrateQuick() else recalibrate()
+                    phase = Phase.CALIBRATING
+                    calibStartMs = tMs
+                }
+                countdownStartMs = NONE
+            }
+        }
+        // Mode manual membuang awal langkah 1 (kepala kembali dari menunduk menekan tombol)
+        val settle = if (cfg.manualStart) cfg.calibSettleMs else 0L
 
         var state: HeadState? = null
         var ang: DoubleArray? = null
@@ -591,10 +682,12 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
 
         if (phase == Phase.CALIBRATING) {
             if (face == null && lastFaceMs != NONE && tMs - lastFaceMs > cfg.faceLostResetMs) {
-                restartCalibration() // kalibrasi hanya boleh memakai data berkesinambungan
+                // kalibrasi hanya boleh memakai data berkesinambungan
+                if (cfg.manualStart) failToIdle("Kalibrasi gagal: wajah hilang lebih dari 1 detik. Tekan tombol untuk mengulang.")
+                else restartCalibration()
             } else {
-                if (face != null && calibFrames.size < cfg.maxCalibFrames) calibFrames.add(face)
-                val elapsed = tMs - calibStartMs
+                val elapsed = tMs - calibStartMs - settle
+                if (face != null && elapsed >= 0 && calibFrames.size < cfg.maxCalibFrames) calibFrames.add(face)
                 if (elapsed >= cfg.calibMs) tryFinishCalibration(elapsed)
             }
         } else if (phase == Phase.CALIBRATING_CLOSED) {
@@ -632,7 +725,9 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
             phase = phase,
             calibProgress = when (phase) {
                 Phase.RUNNING -> 1.0
-                Phase.CALIBRATING -> ((tMs - calibStartMs).toDouble() / cfg.calibMs).coerceIn(0.0, 1.0)
+                Phase.CALIBRATING -> ((tMs - calibStartMs).toDouble() / (cfg.calibMs + settle)).coerceIn(0.0, 1.0)
+                Phase.COUNTDOWN -> ((tMs - countdownStartMs).toDouble() / cfg.countdownMs).coerceIn(0.0, 1.0)
+                Phase.IDLE -> 0.0
                 Phase.CALIBRATING_CLOSED -> ((tMs - closedStartMs).toDouble() / cfg.closedCalibMs).coerceIn(0.0, 1.0)
                 Phase.WAITING_FACE -> 0.0
             },
@@ -654,14 +749,20 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
             alarmNod = running && nod.isAlarm(tMs),
             alarmEye = running && eye.isAlarm(tMs),
             headAxes = state?.headFrame,
-            quickCalibration = !running && !quickClosedRatio.isNaN(),
-            eyeNote = if (running || phase == Phase.CALIBRATING_CLOSED) eyeNote(state, ratios) else null
+            quickCalibration = if (phase == Phase.COUNTDOWN) countdownQuick else !running && !quickClosedRatio.isNaN(),
+            eyeNote = if (running || phase == Phase.CALIBRATING_CLOSED) eyeNote(state, ratios) else null,
+            countdownSec = if (phase == Phase.COUNTDOWN)
+                ceil((cfg.countdownMs - (tMs - countdownStartMs)).coerceAtLeast(1L) / 1000.0).toInt() else 0,
+            faceSeen = face != null
         )
     }
 
     private fun tryFinishCalibration(elapsed: Long) {
         if (calibFrames.size < cfg.minPitchSamples) {
-            if (elapsed >= cfg.calibMaxMs) restartCalibration()
+            if (elapsed >= cfg.calibMaxMs) {
+                if (cfg.manualStart) failToIdle("Kalibrasi gagal: wajah kurang terlihat. Atur posisi ponsel lalu ulangi.")
+                else restartCalibration()
+            }
             return
         }
         val nm = NeutralModel.build(calibFrames)

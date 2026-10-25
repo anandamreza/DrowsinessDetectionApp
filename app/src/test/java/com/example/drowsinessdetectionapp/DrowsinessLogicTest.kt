@@ -230,4 +230,217 @@ class DrowsinessLogicTest {
             assertTrue("kelopak segaris tak terukur di ${flatFrames - flatMeasured}/$flatFrames frame pada $m", flatMeasured >= flatFrames * 9 / 10)
         }
     }
+
+    // ===================== Mulai manual + hitung mundur (v5.3) =====================
+
+    private val manualCfg = DrowsyConfig(manualStart = true)
+
+    /** Satu frame wajah sintetis; pitch dalam derajat, open 1 = terbuka, 0 = terpejam. */
+    private fun frame(face: SyntheticFace, m: SyntheticFace.Mount, pitch: Double = 0.0, open: Double = 1.0) =
+        pts(face.render(m, SyntheticFace.head(pitch, 0.0, 0.0), open))
+
+    /**
+     * Tombol ditekan pada t0 sambil MENUNDUK 25° melihat layar; kepala kembali lurus 0,3 s setelah hitung mundur
+     * selesai (lebih lambat dari seharusnya, untuk menguji pembuangan awal langkah 1). Mata dipejam setelah langkah 1.
+     * Mengembalikan waktu saat fase RUNNING tercapai.
+     */
+    private fun runManualCalibration(eng: DrowsinessEngine, face: SyntheticFace, m: SyntheticFace.Mount, t0: Long,
+                                     quick: Boolean = false): Long {
+        var t = t0
+        eng.startCountdown(t, quick)
+        var closedSince = -1L
+        while (eng.phase != DrowsinessEngine.Phase.RUNNING) {
+            assertTrue("kalibrasi tidak selesai (fase ${eng.phase})", t - t0 < 15000)
+            val sinceStart = t - t0
+            val pitch = if (sinceStart < eng.cfg.countdownMs + 300) 25.0 else 0.0
+            if (eng.phase == DrowsinessEngine.Phase.CALIBRATING_CLOSED && closedSince < 0) closedSince = t
+            val open = if (closedSince >= 0) 0.0 else 1.0
+            eng.update(t, frame(face, m, pitch, open))
+            t += 66
+        }
+        return t
+    }
+
+    @Test
+    fun manualModeIgnoresFramesUntilButtonPressed() {
+        val face = SyntheticFace(40, 0.6)
+        val m = SyntheticFace.Mount(0.0, 30.0, 0.0)
+        val eng = DrowsinessEngine(manualCfg)
+        var t = 0L
+        while (t <= 8000) {
+            // wajah terlihat, bahkan menunduk dan terpejam: tidak boleh ada kalibrasi atau alarm sebelum tombol
+            val r = eng.update(t, frame(face, m, if (t > 4000) 30.0 else 0.0, if (t > 6000) 0.0 else 1.0))
+            assertEquals(DrowsinessEngine.Phase.IDLE, r.phase)
+            assertTrue(!r.alarm)
+            t += 66
+        }
+    }
+
+    @Test
+    fun countdownShowsThreeTwoOneThenCalibratesAndDetects() {
+        val face = SyntheticFace(41, 0.6)
+        val m = SyntheticFace.Mount(0.0, 30.0, 0.0)
+        val eng = DrowsinessEngine(manualCfg)
+        var t = 1000L
+        eng.startCountdown(t, quick = false)
+        val seen = LinkedHashSet<Int>()
+        while (t < 1000L + eng.cfg.countdownMs) {
+            val r = eng.update(t, frame(face, m))
+            assertEquals(DrowsinessEngine.Phase.COUNTDOWN, r.phase)
+            seen.add(r.countdownSec)
+            t += 66
+        }
+        assertEquals(listOf(3, 2, 1), seen.toList())
+        val r = eng.update(t, frame(face, m))
+        assertEquals(DrowsinessEngine.Phase.CALIBRATING, r.phase)
+
+        val eng2 = DrowsinessEngine(manualCfg)
+        t = runManualCalibration(eng2, face, m, 0L)
+        assertTrue("langkah mata terpejam harus berhasil", !eng2.eye.closedRatio.isNaN())
+        var nodHit = false
+        var falseAlarm = false
+        val tn = t
+        while (t - tn <= 9000) {
+            val sec = (t - tn) / 1000.0
+            val pitch = if (sec >= 3 && sec < 6) 30.0 else 0.0
+            val rr = eng2.update(t, frame(face, m, pitch))
+            if (rr.alarmNod && sec >= 3 && sec < 7.5) nodHit = true
+            if (rr.alarm && sec < 3) falseAlarm = true
+            t += 66
+        }
+        assertTrue("menunduk tidak terdeteksi setelah kalibrasi manual", nodHit)
+        assertTrue("alarm palsu saat kepala lurus", !falseAlarm)
+    }
+
+    /**
+     * Kepala masih menunduk 25° selama 0,3 s pertama langkah 1 (pengguna terlambat kembali menatap jalan).
+     * Catatan jujur: di simulasi, median/P70 kalibrasi sudah kebal terhadap beberapa frame awal ini; dengan atau tanpa
+     * pembuangan 500 ms, Δ kepala lurus berbeda < 1°. calibSettleMs adalah margin tambahan, bukan penyelamat utama.
+     */
+    @Test
+    fun headStillDownRightAfterCountdownDoesNotShiftBaseline() {
+        val face = SyntheticFace(42, 0.6)
+        val m = SyntheticFace.Mount(0.0, 30.0, 0.0)
+        val eng = DrowsinessEngine(manualCfg)
+        var t = runManualCalibration(eng, face, m, 0L)
+        var r = eng.update(t, frame(face, m))
+        repeat(15) { t += 66; r = eng.update(t, frame(face, m)) }
+        assertTrue("kepala lurus terbaca Δ ${r.deltaPitch}°", kotlin.math.abs(r.deltaPitch!!) < 3.0)
+    }
+
+    @Test
+    fun countdownWithoutFaceGoesBackToIdleWithNotice() {
+        val eng = DrowsinessEngine(manualCfg)
+        var t = 0L
+        eng.startCountdown(t, quick = false)
+        while (t <= eng.cfg.countdownMs + 500) { eng.update(t, null); t += 66 }
+        assertEquals(DrowsinessEngine.Phase.IDLE, eng.phase)
+        assertTrue(eng.consumeNotice()!!.contains("Wajah tidak terlihat"))
+        assertEquals(null, eng.consumeNotice()) // pesan hanya sekali
+    }
+
+    @Test
+    fun faceLostDuringCalibrationGoesBackToIdle() {
+        val face = SyntheticFace(43, 0.6)
+        val m = SyntheticFace.Mount(0.0, 30.0, 0.0)
+        val eng = DrowsinessEngine(manualCfg)
+        var t = 0L
+        eng.startCountdown(t, quick = false)
+        while (t <= eng.cfg.countdownMs + 1500) { eng.update(t, frame(face, m)); t += 66 }
+        assertEquals(DrowsinessEngine.Phase.CALIBRATING, eng.phase)
+        repeat(30) { eng.update(t, null); t += 66 } // wajah hilang 2 s
+        assertEquals(DrowsinessEngine.Phase.IDLE, eng.phase)
+        assertTrue(eng.consumeNotice() != null)
+        repeat(30) { eng.update(t, frame(face, m)); t += 66 } // wajah kembali: TIDAK mulai sendiri
+        assertEquals(DrowsinessEngine.Phase.IDLE, eng.phase)
+    }
+
+    @Test
+    fun cancelDuringRecalibrationCountdownKeepsOldCalibration() {
+        val face = SyntheticFace(44, 0.6)
+        val m = SyntheticFace.Mount(0.0, 30.0, 0.0)
+        val eng = DrowsinessEngine(manualCfg)
+        var t = runManualCalibration(eng, face, m, 0L)
+        val enter = eng.eye.enterThr
+        assertTrue(eng.startCountdown(t, quick = true))
+        repeat(10) { val r = eng.update(t, frame(face, m)); assertTrue(r.quickCalibration); t += 66 }
+        eng.cancelCountdown()
+        assertEquals(DrowsinessEngine.Phase.RUNNING, eng.phase)
+        assertEquals(enter, eng.eye.enterThr, 1e-12)
+        var nodHit = false
+        val tn = t
+        while (t - tn <= 4000) {
+            if (eng.update(t, frame(face, m, 30.0)).alarmNod) nodHit = true
+            t += 66
+        }
+        assertTrue("setelah Batal, deteksi dengan kalibrasi lama harus tetap jalan", nodHit)
+    }
+
+    @Test
+    fun quickRecalibrationViaCountdownSkipsClosedStep() {
+        val face = SyntheticFace(45, 0.6)
+        val eng = DrowsinessEngine(manualCfg)
+        var t = runManualCalibration(eng, face, SyntheticFace.Mount(0.0, 30.0, 0.0), 0L)
+        val c = eng.eye.closedRatio
+        var sawClosed = false
+        val after = SyntheticFace.Mount(40.0, 25.0, 15.0)
+        eng.startCountdown(t, quick = true)
+        val tq = t
+        while (eng.phase != DrowsinessEngine.Phase.RUNNING) {
+            assertTrue(t - tq < 12000)
+            if (eng.update(t, frame(face, after)).phase == DrowsinessEngine.Phase.CALIBRATING_CLOSED) sawClosed = true
+            t += 66
+        }
+        assertTrue("kalibrasi cepat tidak boleh meminta mata terpejam", !sawClosed)
+        assertEquals(c, eng.eye.closedRatio, 1e-12)
+    }
+
+    @Test
+    fun recordedButtonPressesReplayToSamePhases() {
+        // Rekam sesi "HP": layar awal, tombol, kalibrasi, menunduk, lalu Kalib. cepat yang dibatalkan.
+        val dir = java.nio.file.Files.createTempDirectory("lm").toFile()
+        val logger = DiagnosticsLogger(dir, "uji", enableCsv = false, enableLandmarks = true)
+        val face = SyntheticFace(46, 0.6)
+        val m = SyntheticFace.Mount(0.0, 30.0, 0.0)
+        val live = DrowsinessEngine(manualCfg)
+        val livePhases = ArrayList<DrowsinessEngine.Phase>()
+        var closedSince = -1L
+        var t = 0L
+        while (t <= 22000) {
+            when (t) {
+                1980L -> { logger.event(t, "START_FULL"); live.startCountdown(t, false) }
+                18018L -> { logger.event(t, "START_QUICK"); live.startCountdown(t, true) }
+                19008L -> { logger.event(t, "CANCEL"); live.cancelCountdown() }
+            }
+            if (live.phase == DrowsinessEngine.Phase.CALIBRATING_CLOSED && closedSince < 0) closedSince = t
+            val open = if (closedSince >= 0 && t - closedSince < 2600) 0.0 else 1.0
+            val pitch = if (t in 13000L..16500L) 30.0 else 0.0
+            val fp = frame(face, m, pitch, open)
+            val r = live.update(t, fp)
+            logger.record(t, 0.0, 1.0, fp, 10L, r)
+            livePhases.add(r.phase)
+            t += 66
+        }
+        logger.close()
+        val rec = readLandmarkLog(dir.listFiles()!!.first { it.name.startsWith("lm_") })
+        assertEquals(listOf("START_FULL", "START_QUICK", "CANCEL"), rec.events.map { it.second })
+
+        val replay = DrowsinessEngine(manualCfg)
+        var ev = 0
+        val replayPhases = ArrayList<DrowsinessEngine.Phase>()
+        for ((i, f) in rec.frames.withIndex()) {
+            while (ev < rec.events.size && rec.events[ev].first == i) {
+                when (rec.events[ev].second) {
+                    "START_FULL" -> replay.startCountdown(f.first, false)
+                    "START_QUICK" -> replay.startCountdown(f.first, true)
+                    "CANCEL" -> replay.cancelCountdown()
+                }
+                ev++
+            }
+            replayPhases.add(replay.update(f.first, f.second).phase)
+        }
+        assertEquals(livePhases, replayPhases)
+        assertTrue(livePhases.contains(DrowsinessEngine.Phase.RUNNING))
+        dir.deleteRecursively()
+    }
 }

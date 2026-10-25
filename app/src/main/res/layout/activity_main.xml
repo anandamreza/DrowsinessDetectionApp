@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  v5.1: tampilan dua lapis.
-  - tvStatus  : SATU status besar di atas (Aman / BAHAYA / langkah kalibrasi), latar warna transparan.
-  - tvDetail  : rincian kecil (sudut, EAR, FPS) di bawah, bisa disembunyikan dengan tombol "Rincian".
-  - overlay   : visualisasi proses, default tersembunyi (tombol "Visual").
-  - 4 tombol  : Kalibrasi (lengkap), Kalibrasi cepat, Visual, Rincian.
+  v5.3: layar bertahap.
+  - introPanel     : layar awal (pratinjau kamera digelapkan + teks + tombol "Mulai kalibrasi"). Tidak ada info lain.
+  - countdownPanel : hitung mundur 3-2-1 + tombol Batal, di BAWAH supaya wajah di pratinjau tetap terlihat.
+  - tvStatus       : instruksi kalibrasi, lalu status Aman / BAHAYA setelah kalibrasi selesai.
+  - bottomPanel    : rincian angka + 4 tombol; hanya tampil setelah kalibrasi selesai.
+  - overlay        : visualisasi proses (tombol Visual); hanya setelah kalibrasi selesai.
 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
@@ -38,17 +39,19 @@
         android:paddingTop="6dp"
         android:paddingRight="14dp"
         android:paddingBottom="6dp"
-        android:text="Memuat..."
         android:textColor="#FFFFFF"
         android:textSize="16sp"
-        android:textStyle="bold" />
+        android:textStyle="bold"
+        android:visibility="gone" />
 
     <LinearLayout
+        android:id="@+id/bottomPanel"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
         android:orientation="vertical"
-        android:padding="6dp">
+        android:padding="6dp"
+        android:visibility="gone">
 
         <TextView
             android:id="@+id/tvDetail"
@@ -109,5 +112,110 @@
                 android:textAllCaps="false"
                 android:textSize="12sp" />
         </LinearLayout>
+    </LinearLayout>
+
+    <!-- Layar awal: latar gelap transparan, pratinjau kamera masih terlihat samar untuk mengatur posisi ponsel. -->
+    <FrameLayout
+        android:id="@+id/introPanel"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#B3000000"
+        android:clickable="true"
+        android:focusable="true">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:padding="24dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:text="Tekan tombol berikut untuk memulai kalibrasi penuh. Setelah menekannya, tetap lihat ke arah jalan dengan mata terbuka."
+                android:textColor="#FFFFFF"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:gravity="center"
+                android:text="Pastikan motor berhenti dan wajah terlihat di kamera. Saat terdengar bunyi, pejamkan mata sampai bunyi berikutnya."
+                android:textColor="#DDDDDD"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/tvIntroNote"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:gravity="center"
+                android:textColor="#FFD54F"
+                android:textSize="14sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/btnStart"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:minHeight="56dp"
+                android:paddingLeft="28dp"
+                android:paddingRight="28dp"
+                android:text="Mulai kalibrasi"
+                android:textAllCaps="false"
+                android:textSize="18sp" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- Hitung mundur: di bawah layar supaya wajah di pratinjau tidak tertutup. -->
+    <LinearLayout
+        android:id="@+id/countdownPanel"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="24dp"
+        android:background="#99000000"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:paddingLeft="24dp"
+        android:paddingTop="8dp"
+        android:paddingRight="24dp"
+        android:paddingBottom="8dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tvCountdown"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="3"
+            android:textColor="#FFFFFF"
+            android:textSize="64sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvCountdownHint"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:text="Bersiap. Tatap lurus ke jalan."
+            android:textColor="#FFFFFF"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/btnCancel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:minHeight="40dp"
+            android:text="Batal"
+            android:textAllCaps="false"
+            android:textSize="14sp" />
     </LinearLayout>
 </FrameLayout>
