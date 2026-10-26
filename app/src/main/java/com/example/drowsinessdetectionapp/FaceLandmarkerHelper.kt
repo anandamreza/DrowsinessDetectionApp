@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Pembungkus MediaPipe Face Landmarker (mode LIVE_STREAM) yang dioptimalkan untuk ponsel kelas bawah:
  *  - delegate GPU dulu, otomatis jatuh ke CPU bila GPU gagal dibuat atau error saat berjalan;
- *  - satu wajah, tanpa blendshape dan tanpa transformation matrix (tidak dipakai, menghemat waktu);
+ *  - satu wajah, tanpa blendshape (tidak dipakai, menghemat waktu);
  *  - maksimal SATU frame sedang diproses (flag [busy]); frame baru saat sibuk langsung dibuang, sehingga antrean
  *    tidak menumpuk dan latensi tidak membengkak ketika ponsel panas/throttling;
  *  - pada mode video/live, MediaPipe melacak wajah antar frame sehingga detektor wajah tidak perlu dijalankan
@@ -66,7 +66,9 @@ class FaceLandmarkerHelper(
         } else if (tryCreate(Delegate.CPU)) {
             usingGpu = false
         } else {
+            Log.e(TAG, "Face Landmarker gagal dimuat")
             listener.onError("Gagal memuat Face Landmarker. Pastikan $MODEL_ASSET ada di app/src/main/assets.")
+            return
         }
         Log.i(TAG, "Face Landmarker siap, delegate=${if (usingGpu) "GPU" else "CPU"}")
     }

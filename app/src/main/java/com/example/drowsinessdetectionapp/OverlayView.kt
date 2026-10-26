@@ -15,7 +15,7 @@ import kotlin.math.hypot
 import kotlin.math.min
 
 /**
- * Visualisasi proses (v5.1), dinyalakan dengan tombol "Visual". Default MATI supaya pengukuran FPS tidak terganggu.
+ * Visualisasi proses, dinyalakan dengan tombol "Visual". Default MATI supaya pengukuran FPS tidak terganggu.
  *
  * Yang digambar:
  *  - FRAME YANG BENAR-BENAR DILIHAT MEDIAPIPE (sudah melewati LightGate), bukan pratinjau kamera. Dengan begitu titik
@@ -38,7 +38,6 @@ class OverlayView @JvmOverloads constructor(
     class Info(
         val landmarks: FloatArray?,      // 478×(x,y,z) ter-normalisasi terhadap bitmap, atau null
         val headAxes: DoubleArray?,      // kerangka kepala (row-major 3x3, kolom = sumbu), atau null
-        val phase: DrowsinessEngine.Phase,
         val eyeScore: Double?,
         val eyeEnter: Double,
         val eyeExit: Double,

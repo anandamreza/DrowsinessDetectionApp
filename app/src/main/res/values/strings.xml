@@ -1,3 +1,18 @@
 <resources>
     <string name="app_name">DrowsinessDetectionApp</string>
+
+    <!-- Layar awal -->
+    <string name="intro_title">Tekan tombol berikut untuk memulai kalibrasi penuh. Setelah menekannya, tetap lihat ke arah jalan dengan mata terbuka.</string>
+    <string name="intro_hint">Pastikan motor berhenti dan wajah terlihat di kamera. Saat terdengar bunyi, pejamkan mata sampai bunyi berikutnya.</string>
+    <string name="btn_start">Mulai kalibrasi</string>
+
+    <!-- Hitung mundur -->
+    <string name="countdown_hint">Bersiap. Tatap lurus ke jalan.</string>
+    <string name="btn_cancel">Batal</string>
+
+    <!-- Tombol saat deteksi berjalan -->
+    <string name="btn_calib">Kalibrasi</string>
+    <string name="btn_quick">Kalib. cepat</string>
+    <string name="btn_viz_off">Visual: mati</string>
+    <string name="btn_detail">Rincian</string>
 </resources>

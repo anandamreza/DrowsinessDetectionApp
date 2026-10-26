@@ -100,7 +100,7 @@ class DrowsinessLogicTest {
         assertEquals(DrowsinessEngine.Phase.WAITING_FACE, eng.phase)
     }
 
-    // ===================== Kalibrasi ulang (tombol, v5.1) =====================
+    // ===================== Kalibrasi ulang (tombol Kalibrasi / Kalib. cepat) =====================
 
     /** Kalibrasi lengkap pada posisi m: 0–4 s mata terbuka, 4–6,5 s terpejam, lalu terbuka. Mengembalikan waktu akhir. */
     private fun runFullCalibration(eng: DrowsinessEngine, face: SyntheticFace, m: SyntheticFace.Mount, t0: Long): Long {
@@ -188,11 +188,11 @@ class DrowsinessLogicTest {
         assertTrue("tanpa kalibrasi lengkap sebelumnya, langkah mata terpejam harus tetap ada", sawClosedStep)
     }
 
-    // ===================== Regresi bug v5.1: kelopak menutup PENUH (EAR ≈ 0) =====================
+    // ===================== Regresi: kelopak menutup PENUH (EAR ≈ 0) =====================
 
     /**
      * Pada wajah nyata, landmark kelopak MediaPipe bisa menutup penuh sehingga 6 titik mata menjadi satu garis
-     * (EAR ≈ 0). v5/v5.1 membuang EAR < 0,05 sebagai "tidak masuk akal", sehingga mata terpejam dicatat
+     * (EAR ≈ 0). Versi lama membuang EAR < 0,05 sebagai "tidak masuk akal", sehingga mata terpejam dicatat
      * TAK TERUKUR: skor kosong, voting kosong, tidak ada alarm. Tes ini memakai kelopak yang menutup penuh.
      */
     @Test
@@ -231,7 +231,7 @@ class DrowsinessLogicTest {
         }
     }
 
-    // ===================== Mulai manual + hitung mundur (v5.3) =====================
+    // ===================== Mulai manual + hitung mundur =====================
 
     private val manualCfg = DrowsyConfig(manualStart = true)
 
@@ -442,5 +442,24 @@ class DrowsinessLogicTest {
         assertEquals(livePhases, replayPhases)
         assertTrue(livePhases.contains(DrowsinessEngine.Phase.RUNNING))
         dir.deleteRecursively()
+    }
+
+    // ===================== Teks layar =====================
+
+    @Test
+    fun statusTextMatchesPhaseAndAlarm() {
+        val face = SyntheticFace(47, 0.6)
+        val m = SyntheticFace.Mount(0.0, 30.0, 0.0)
+        val eng = DrowsinessEngine(manualCfg)
+        var t = runManualCalibration(eng, face, m, 0L)
+        var r = eng.update(t, frame(face, m))
+        assertEquals("Aman", StatusText.status(r))
+        assertEquals(0x992E7D32.toInt(), StatusText.color(r)) // hijau transparan, sama dengan Color.argb(153, 46, 125, 50)
+        val tn = t
+        while (t - tn <= 3000) { t += 66; r = eng.update(t, frame(face, m, 30.0)) }
+        assertEquals("BAHAYA: MENUNDUK", StatusText.status(r))
+        assertEquals(0xE6C62828.toInt(), StatusText.color(r))
+        val d = StatusText.detail(r, eng, 120.0, 1.0, usingGpu = true, vizOn = false, diag = "FPS 15")
+        assertTrue(d.lines().size == 5 && d.contains("GPU") && d.endsWith("FPS 15"))
     }
 }

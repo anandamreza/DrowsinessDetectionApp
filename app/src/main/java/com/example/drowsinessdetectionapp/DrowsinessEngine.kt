@@ -6,8 +6,8 @@ import kotlin.math.ceil
 import kotlin.math.floor
 
 /**
- * Logika temporal deteksi kantuk v5. MURNI Kotlin (tanpa Android/MediaPipe) supaya:
- *  - bisa diuji di JVM (lihat test/SimMain.kt),
+ * Logika temporal deteksi kantuk. Murni Kotlin (tanpa Android/MediaPipe) supaya:
+ *  - bisa diuji di JVM (test/DrowsinessLogicTest.kt, test/SimMain.kt),
  *  - bisa memutar ulang landmark rekaman (waktu selalu dari parameter tMs, bukan jam dinding).
  *
  * Masukan per frame = [FacePoints] (subset landmark MediaPipe dalam piksel). Semua geometri ada di FaceGeometry.kt.
@@ -15,17 +15,19 @@ import kotlin.math.floor
  * Kalibrasi (dilakukan saat motor masih DIAM, sebelum berangkat):
  *  1. Mata TERBUKA ±4 s, menatap lurus ke jalan -> pose netral (NeutralModel; semua sudut kepala diukur relatif
  *     terhadapnya, apa pun posisi ponsel), baseline EAR terbuka per mata (P70, kebal kedipan), derau pitch & EAR.
- *  2. (opsional, default aktif) Mata TERTUTUP ±2 s -> level EAR tertutup per mata; ambang = titik tengah buka/tutup.
- *     Landmark kelopak MediaPipe jarang menutup penuh dan rasio tutup/buka berbeda antar orang, jadi langkah ini
+ *  2. (opsional, default aktif) Mata TERTUTUP ±2,5 s -> rasio EAR tertutup/terbuka; ambang = titik tengah buka/tutup.
+ *     Rasio ini berbeda antar orang (ada yang kelopaknya menutup penuh, ada yang tersisa ±40–65%), jadi langkah ini
  *     menaikkan recall. Bila gagal (beda buka-tutup terlalu kecil), sistem kembali ke ambang tetap closeEnter.
  *
  * Mode mata usulan = POSE_COMPENSATED (EAR 2D × faktor pemendekan perspektif dari rotasi kepala).
  *
- * v5.3 (manualStart = true, dipakai aplikasi): tidak ada kalibrasi otomatis. Fase IDLE sampai tombol ditekan ->
- * COUNTDOWN 3 s -> langkah 1 (500 ms awal dibuang) -> langkah 2 -> RUNNING. Gagal (wajah hilang/kurang) -> IDLE + pesan.
- * manualStart = false (default) = perilaku v5.2, dipakai simulasi dan rekaman lama.
+ * Dua cara memulai kalibrasi:
+ *  - manualStart = true (dipakai aplikasi): fase IDLE sampai tombol ditekan -> COUNTDOWN 3 s -> langkah 1 (500 ms awal
+ *    dibuang) -> langkah 2 -> RUNNING. Gagal (wajah hilang/kurang terlihat) -> kembali ke IDLE dengan pesan.
+ *  - manualStart = false (default): kalibrasi otomatis saat wajah pertama terlihat. Dipakai simulasi (SimMain) dan
+ *    putar ulang rekaman yang tidak berisi catatan tombol.
  *
- * Mode pembanding (ablation, Bab 4):
+ * Mode pembanding (ablation):
  *  - EyeMode.DEROTATED_3D  : de-rotasi 3D penuh titik kelopak (memakai z kelopak; kalah di simulasi karena derau z).
  *  - PoseMode.EULER_OFFSET : sudut Euler kerangka kamera dikurangi offset kalibrasi (cara lama / paper pembanding).
  *  - EyeMode.RAW_2D        : EAR 2D biasa dengan ambang tetap relatif baseline.
@@ -38,7 +40,7 @@ private const val NONE = -1L
 enum class PoseMode { HEAD_RELATIVE, EULER_OFFSET }
 enum class EyeMode { POSE_COMPENSATED, DEROTATED_3D, RAW_2D, DYNAMIC_THRESHOLD }
 
-/** Semua parameter tuning di satu tempat. Angka = nilai awal, bukan final: tuning empiris & laporkan di Bab 4. */
+/** Semua parameter tuning di satu tempat. Angka = nilai awal, bukan final: tentukan ulang dari rekaman nyata. */
 data class DrowsyConfig(
     // ---- Mode (usulan = HEAD_RELATIVE + POSE_COMPENSATED) ----
     val poseMode: PoseMode = PoseMode.HEAD_RELATIVE,
@@ -55,8 +57,8 @@ data class DrowsyConfig(
     val closedGraceMs: Long = 600L,     // sampel 600 ms pertama langkah 2 diabaikan (waktu reaksi menutup mata)
     val minClosedRatioGap: Double = 0.10, // level tertutup harus <= 1 - ini (relatif terbuka) agar dipakai
 
-    // ---- Mulai manual (v5.3): kalibrasi hanya dimulai lewat tombol, didahului hitung mundur ----
-    // false = perilaku lama (kalibrasi otomatis saat wajah pertama terlihat); dipakai simulasi & rekaman lama.
+    // ---- Mulai manual: kalibrasi hanya dimulai lewat tombol, didahului hitung mundur ----
+    // false = kalibrasi otomatis saat wajah pertama terlihat (simulasi & rekaman tanpa catatan tombol).
     val manualStart: Boolean = false,
     val countdownMs: Long = 3000L,      // hitung mundur 3-2-1 setelah tombol ditekan
     // Hanya mode manual: sampel 500 ms pertama langkah 1 dibuang (kepala masih bergerak kembali ke posisi lurus
@@ -71,7 +73,7 @@ data class DrowsyConfig(
     val nodEnterDeg: Double = 20.0,     // batas BAWAH ambang masuk (ambang efektif = max(ini, nodNoiseK · sigma))
     val nodExitDeg: Double = 15.0,      // batas bawah ambang keluar (hysteresis)
     val nodNoiseK: Double = 4.0,
-    val nodDurationMs: Long = 2000L,    // proposal: >= 2,0 s
+    val nodDurationMs: Long = 2000L,    // menunduk dianggap kantuk bila >= 2,0 s
     val nodOffDebounceMs: Long = 150L,
     val faceLostResetMs: Long = 1000L,
     val faceLostAssumeDeg: Double = 15.0,
@@ -81,12 +83,12 @@ data class DrowsyConfig(
     val openPercentile: Double = 70.0,
     // Rasio EAR tertutup/terbuka berbeda antar wajah: pada sebagian orang kelopak landmark tidak menutup penuh
     // (rasio ±0,4–0,65), pada yang lain menutup penuh menjadi garis (EAR ≈ 0). Kalibrasi 2 titik menyesuaikan keduanya.
-    // Ambang awal 0,72 (dipakai bila kalibrasi tutup gagal) mengikuti rentang paper pembanding (±0,64–0,90).
+    // Ambang tetap 0,72 (dipakai bila kalibrasi tutup gagal) mengikuti rentang paper pembanding (±0,64–0,90).
     val closeEnter: Double = 0.72,
     val closeExit: Double = 0.82,       // HARUS > closeEnter
     val closeEnterFloor: Double = 0.55,
     val eyeSigmaK: Double = 3.0,
-    val closedDurationMs: Long = 1500L, // panjang JENDELA voting (proposal: terpejam >= 1,5 s)
+    val closedDurationMs: Long = 1500L, // panjang JENDELA voting (mata terpejam >= 1,5 s)
     val closeVoteRatio: Double = 0.7,
     val closeVoteReleaseRatio: Double = 0.4,
     val closeMinValidFrac: Double = 0.5,
@@ -94,9 +96,9 @@ data class DrowsyConfig(
     val eyeHoldMs: Long = 300L,
     val eyeMaxAbsYawDeg: Double = 35.0, // mode RAW_2D / DYNAMIC: gerbang yaw (relatif offset) untuk kedua mata
     val eyeMaxRelYawDeg: Double = 45.0, // mode POSE_COMPENSATED/DEROTATED_3D: menoleh lebih jauh dari ini -> mata diabaikan
-    // Batas bawah EAR yang dianggap sah. v5/v5.1 memakai 0,05 sehingga mata TERPEJAM PENUH (EAR ≈ 0) dibuang sebagai
-    // "tak terukur" -> skor kosong, voting kosong, tidak ada alarm (bug v5.1). Sekarang 0: EAR = 0 justru bukti mata
-    // tertutup. Landmark yang rusak tetap disaring oleh gerbang lain (fitError, sudut kamera, proyeksi sumbu mata).
+    // Rentang EAR (relatif) yang dianggap sah. Batas bawah HARUS 0: kelopak yang menutup penuh memberi EAR ≈ 0, dan itu
+    // bukti mata tertutup, bukan nilai rusak (batas 0,05 pernah membuat mata terpejam penuh tak terdeteksi; lihat tes
+    // fullyClosedEyelidsAreMeasuredAndAlarm). Landmark rusak disaring gerbang lain (fitError, sudut kamera, sumbu mata).
     val ratioSaneMin: Double = 0.0,
     val ratioSaneMax: Double = 1.0,
     val viewGate: ViewGate = ViewGate(),
@@ -185,7 +187,7 @@ class PitchNodDetector(private val cfg: DrowsyConfig) {
         recent.clear()
     }
 
-    /** Median N frame (membuang outlier flip PnP), lalu EMA. Dipakai juga saat kalibrasi. */
+    /** Median N frame (membuang lonjakan satu-dua frame), lalu EMA. Dipakai juga saat kalibrasi. */
     fun smooth(raw: Double): Double {
         recent.addLast(raw)
         while (recent.size > cfg.pitchMedianN) recent.removeFirst()
@@ -222,8 +224,8 @@ class PitchNodDetector(private val cfg: DrowsyConfig) {
     }
 
     /**
-     * Dipanggil saat tidak ada pose (wajah hilang atau PnP gagal).
-     * Menunduk dalam sering membuat YuNet kehilangan wajah; jangan anggap itu "aman".
+     * Dipanggil saat tidak ada pose (wajah tidak terdeteksi).
+     * Menunduk dalam bisa membuat detektor kehilangan wajah; jangan anggap itu "aman".
      */
     fun onNoPose(tMs: Long) {
         if (lastPoseMs == NONE) return
@@ -251,8 +253,8 @@ class PitchNodDetector(private val cfg: DrowsyConfig) {
 enum class EyeState { UNKNOWN, OPEN, CLOSED }
 
 /**
- * Dua mata diberi indeks A/B mengikuti urutan landmark YuNet (A = landmark pertama = kiri-citra).
- * Tiap mata punya R_open sendiri. Skor frame = rata-rata R_hw / R_open dari mata yang valid.
+ * Tiap mata (kanan/kiri subjek) punya baseline EAR terbuka sendiri (rOpenRight/rOpenLeft).
+ * Skor frame = rata-rata EAR / EAR_terbuka dari mata yang valid (1,0 = sama terbukanya dengan saat kalibrasi).
  *
  * Keputusan alarm = voting pada jendela geser selebar closedDurationMs:
  *   alarm bila >= closeVoteRatio dari frame VALID di jendela berstatus tertutup,
@@ -261,9 +263,9 @@ enum class EyeState { UNKNOWN, OPEN, CLOSED }
  */
 class EyeClosureDetector(private val cfg: DrowsyConfig) {
 
-    var rOpenA = Double.NaN
+    var rOpenRight = Double.NaN
         private set
-    var rOpenB = Double.NaN
+    var rOpenLeft = Double.NaN
         private set
     var enabled = false
         private set
@@ -274,7 +276,7 @@ class EyeClosureDetector(private val cfg: DrowsyConfig) {
     var summary = ""
         private set
 
-    /** Ambang efektif (relatif terhadap R_open) setelah disesuaikan dengan derau kalibrasi. */
+    /** Ambang efektif (relatif terhadap EAR terbuka) setelah disesuaikan dengan derau kalibrasi. */
     var enterThr = cfg.closeEnter
         private set
     var exitThr = cfg.closeExit
@@ -287,14 +289,18 @@ class EyeClosureDetector(private val cfg: DrowsyConfig) {
     var validFraction = 0.0
         private set
 
+    /** Rasio EAR tertutup/terbuka hasil kalibrasi 2 titik (NaN bila belum/gagal). */
+    var closedRatio = Double.NaN
+        private set
+
     private var lastValidMs = NONE
     private val winT = ArrayDeque<Long>()
     private val winV = ArrayDeque<Int>() // 1 = tertutup, 0 = terbuka, -1 = tidak valid
     private var alarmLatched = false
 
     fun clear() {
-        rOpenA = Double.NaN
-        rOpenB = Double.NaN
+        rOpenRight = Double.NaN
+        rOpenLeft = Double.NaN
         closedRatio = Double.NaN
         enabled = false
         summary = ""
@@ -315,38 +321,34 @@ class EyeClosureDetector(private val cfg: DrowsyConfig) {
         validFraction = 0.0
     }
 
-    /** R_open = persentil ke-P dari sampel R_hw mata terbuka. Gagal (sampel kurang) -> mata itu nonaktif. */
-    fun calibrate(a: List<Double>, b: List<Double>) {
-        rOpenA = if (a.size >= cfg.minEyeSamples) percentile(a, cfg.openPercentile) else Double.NaN
-        rOpenB = if (b.size >= cfg.minEyeSamples) percentile(b, cfg.openPercentile) else Double.NaN
-        enabled = !rOpenA.isNaN() || !rOpenB.isNaN()
+    /** EAR terbuka = persentil ke-P dari sampel mata terbuka. Sampel kurang -> mata itu nonaktif. */
+    fun calibrate(right: List<Double>, left: List<Double>) {
+        rOpenRight = if (right.size >= cfg.minEyeSamples) percentile(right, cfg.openPercentile) else Double.NaN
+        rOpenLeft = if (left.size >= cfg.minEyeSamples) percentile(left, cfg.openPercentile) else Double.NaN
+        enabled = !rOpenRight.isNaN() || !rOpenLeft.isNaN()
 
         // Derau relatif sinyal mata saat kalibrasi (mata terbuka; kedipan jadi outlier -> MAD kebal)
         val rel = ArrayList<Double>()
-        if (!rOpenA.isNaN()) for (v in a) rel.add(v / rOpenA)
-        if (!rOpenB.isNaN()) for (v in b) rel.add(v / rOpenB)
+        if (!rOpenRight.isNaN()) for (v in right) rel.add(v / rOpenRight)
+        if (!rOpenLeft.isNaN()) for (v in left) rel.add(v / rOpenLeft)
         sigmaRel = robustSd(rel)
         enterThr = minOf(cfg.closeEnter, maxOf(cfg.closeEnterFloor, 1.0 - cfg.eyeSigmaK * sigmaRel))
         exitThr = maxOf(cfg.closeExit, minOf(0.95, enterThr + 0.10))
 
         resetTemporal()
-        summary = "EAR_open(P%.0f) A=%s B=%s sigmaRel=%.2f".format(
-            Locale.US, cfg.openPercentile, describe(a, rOpenA), describe(b, rOpenB), sigmaRel
+        summary = "EAR_open(P%.0f) kanan=%s kiri=%s sigmaRel=%.2f".format(
+            Locale.US, cfg.openPercentile, describe(right, rOpenRight), describe(left, rOpenLeft), sigmaRel
         )
     }
 
-    /** Rasio tertutup/terbuka hasil kalibrasi 2 titik (NaN bila belum/gagal). */
-    var closedRatio = Double.NaN
-        private set
-
     /**
-     * Langkah 2 kalibrasi: a/b = sampel EAR saat mata ditutup. Ambang menjadi titik tengah buka-tutup.
+     * Langkah 2 kalibrasi: right/left = sampel EAR mata kanan/kiri saat ditutup. Ambang menjadi titik tengah buka-tutup.
      * @return true bila level tertutup dipakai.
      */
-    fun calibrateClosed(a: List<Double>, b: List<Double>): Boolean {
+    fun calibrateClosed(right: List<Double>, left: List<Double>): Boolean {
         val rel = ArrayList<Double>()
-        if (!rOpenA.isNaN()) a.forEach { rel.add(it / rOpenA) }
-        if (!rOpenB.isNaN()) b.forEach { rel.add(it / rOpenB) }
+        if (!rOpenRight.isNaN()) right.forEach { rel.add(it / rOpenRight) }
+        if (!rOpenLeft.isNaN()) left.forEach { rel.add(it / rOpenLeft) }
         if (rel.size < cfg.minEyeSamples / 2) return false
         val c = percentile(rel, 50.0)
         if (c > 1.0 - cfg.minClosedRatioGap) return false
@@ -372,16 +374,16 @@ class EyeClosureDetector(private val cfg: DrowsyConfig) {
         )
 
     /**
-     * rA/rB = rasio mentah tiap mata (null bila tidak valid).
+     * earRight/earLeft = EAR mata kanan/kiri (null bila tidak valid).
      * thrOffset = penurunan ambang (dalam satuan rasio terhadap baseline), dipakai mode DYNAMIC_THRESHOLD pembanding.
      */
-    fun update(tMs: Long, rA: Double?, rB: Double?, thrOffset: Double = 0.0) {
+    fun update(tMs: Long, earRight: Double?, earLeft: Double?, thrOffset: Double = 0.0) {
         if (!enabled) return
 
         var sum = 0.0
         var n = 0
-        if (rA != null && !rOpenA.isNaN()) { sum += rA / rOpenA; n++ }
-        if (rB != null && !rOpenB.isNaN()) { sum += rB / rOpenB; n++ }
+        if (earRight != null && !rOpenRight.isNaN()) { sum += earRight / rOpenRight; n++ }
+        if (earLeft != null && !rOpenLeft.isNaN()) { sum += earLeft / rOpenLeft; n++ }
 
         var vote = -1
         if (n > 0) {
@@ -434,7 +436,7 @@ class EyeClosureDetector(private val cfg: DrowsyConfig) {
 }
 
 // =====================================================================
-// 3. Engine: kalibrasi pose netral + baseline mata, lalu fusi OR (Persamaan 3.8)
+// 3. Engine: kalibrasi pose netral + baseline mata, lalu fusi OR (alarm = menunduk ATAU mata terpejam)
 // =====================================================================
 class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
 
@@ -785,7 +787,7 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
         nod.setBaseline(base, sd)
         nod.resetTemporal()
         eye.calibrate(rightSeries, leftSeries) // sampel kurang -> modul mata nonaktif, pose tetap jalan
-        val opens = listOf(eye.rOpenA, eye.rOpenB).filter { !it.isNaN() }
+        val opens = listOf(eye.rOpenRight, eye.rOpenLeft).filter { !it.isNaN() }
         openMean = if (opens.isEmpty()) 0.3 else opens.average()
 
         val v = states.map { it.viewAz }

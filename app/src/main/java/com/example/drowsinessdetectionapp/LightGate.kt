@@ -7,16 +7,16 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * Prapemrosesan cahaya ADAPTIF yang murah (penerus "Adaptive CLAHE berbasis hysteresis" di proposal).
+ * Prapemrosesan cahaya ADAPTIF yang murah: koreksi gamma yang hanya aktif saat wajah gelap.
  *
- *  1. Kecerahan diukur hanya di area wajah frame sebelumnya (Ī_ROI, Persamaan 3.2 proposal) dengan sampling grid
- *     32×32 titik, bukan seluruh piksel -> hampir gratis saat cahaya cukup.
- *  2. Hysteresis: aktif bila Ī_ROI < [onBelow], mati bila Ī_ROI ≥ [offAbove] (Persamaan 3.3 proposal).
+ *  1. Kecerahan rata-rata diukur hanya di area wajah frame sebelumnya (Ī_ROI) dengan sampling grid 32×32 titik,
+ *     bukan seluruh piksel -> hampir gratis saat cahaya cukup.
+ *  2. Hysteresis: aktif bila Ī_ROI < [onBelow], mati bila Ī_ROI ≥ [offAbove], supaya tidak berkedip di sekitar ambang.
  *  3. Saat aktif: gamma ADAPTIF γ = ln(target)/ln(Ī/255) lewat tabel LUT 256 entri per kanal, satu lintasan.
  *
  * Mengapa gamma, bukan CLAHE: tanpa OpenCV, CLAHE mahal di Kotlin; dan pada paper Budiman dkk. (2026) CLAHE justru
  * bukan yang terbaik di low-light (HE 85,29%, GC 83,78%, CLAHE 82,51%). Mode dapat dimatikan untuk ablation.
- * Nilai 75/85 = nilai proposal; tentukan ulang dari log kolom iRoi pada rekaman nyata.
+ * Nilai 75/85 = nilai awal; tentukan ulang dari kolom iRoi di log_*.csv pada rekaman nyata.
  */
 class LightGate(
     private val onBelow: Double = 75.0,
@@ -87,7 +87,7 @@ class LightGate(
             for (i in 0 until n) {
                 val x = x0 + (x1 - x0) * i / n
                 val c = bmp.getPixel(x, y)
-                // Luminansi BT.601 (Persamaan 3.1 proposal)
+                // Luminansi BT.601: Y = 0,299 R + 0,587 G + 0,114 B
                 sum += 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)
                 cnt++
             }

@@ -5,7 +5,7 @@ import java.io.File
 import java.util.Locale
 
 /**
- * Dua keluaran untuk Bab 4:
+ * Dua keluaran untuk analisis hasil pengujian:
  *  1. log_*.csv  : satu baris per frame (sudut, EAR, keputusan, latensi) untuk analisis/grafik.
  *  2. lm_*.csv   : landmark mentah subset (FacePoints) per frame. File ini bisa DIPUTAR ULANG di laptop dengan
  *                  test/ReplayMain.kt untuk menjalankan semua mode (usulan vs pembanding) pada frame yang SAMA PERSIS
@@ -121,6 +121,11 @@ class DiagnosticsLogger(dir: File?, tag: String, enableCsv: Boolean, enableLandm
             Locale.US, "FPS %.1f | latensi %.0f ms | wajah %d%% | mata terukur %d%%",
             fps, inf.toDouble() / filled, faces * 100 / filled, eyes * 50 / filled
         )
+    }
+
+    /** Tulis isi buffer ke disk (dipanggil saat aplikasi ke latar belakang, supaya data tidak hilang bila dimatikan). */
+    fun flush() {
+        try { csv?.flush(); lm?.flush() } catch (_: Exception) {}
     }
 
     fun close() {

@@ -11,11 +11,11 @@ import java.util.Locale
  * labels.txt: satu kejadian per baris "mulai_detik,akhir_detik,JENIS" dengan JENIS = EYE atau NOD,
  *             detik dihitung dari baris data pertama. Baris diawali # diabaikan.
  *
- * Rekaman v5.3 berisi baris "#EV,tMs,START_FULL|START_QUICK|CANCEL" (tombol pengguna). Bila ada, mesin diputar
- * dalam mode manual dan tombol "ditekan ulang" pada frame yang sama, sehingga kalibrasi mulai di titik yang sama
- * dengan di HP. Rekaman lama (tanpa #EV) diputar dengan kalibrasi otomatis seperti v5.2.
+ * Rekaman berisi baris "#EV,tMs,START_FULL|START_QUICK|CANCEL" (tombol pengguna). Bila ada, mesin diputar dalam
+ * mode manual dan tombol "ditekan ulang" pada frame yang sama, sehingga kalibrasi mulai di titik yang sama dengan
+ * di HP. Rekaman tanpa #EV (dibuat sebelum ada layar awal) diputar dengan kalibrasi otomatis di wajah pertama.
  *
- * Metrik tingkat kejadian (event-level, sesuai Bab 3.3.2 proposal):
+ * Metrik tingkat kejadian (event-level):
  *  - kejadian terdeteksi bila alarm jenis yang sesuai berbunyi dalam [mulai, akhir + toleransi];
  *  - alarm palsu = total detik alarm di luar semua kejadian (+ toleransi), dilaporkan per menit.
  */

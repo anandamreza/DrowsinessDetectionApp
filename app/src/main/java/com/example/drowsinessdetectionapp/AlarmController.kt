@@ -15,7 +15,7 @@ import android.util.Log
  * Peringatan multimodal: bunyi berulang (stream ALARM, tetap terdengar walau mode senyap media) + getaran.
  * Untuk motor, getaran ponsel di holder jarang terasa; bunyi adalah kanal utama (pertimbangkan earphone/helm intercom).
  * [cue] = bunyi pendek penanda langkah kalibrasi (saat mata harus ditutup, layar tidak terlihat).
- * [tick] = bip hitung mundur 3-2-1 sebelum kalibrasi (v5.3).
+ * [tick] = bip hitung mundur 3-2-1 sebelum kalibrasi.
  */
 class AlarmController(context: Context) {
 

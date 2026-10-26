@@ -6,7 +6,8 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
- * Uji JVM untuk logika v5 (tanpa HP). Jalankan: lihat test/README di dokumen hasil.
+ * Simulasi JVM untuk logika deteksi (tanpa HP). Jalankan lewat ReportTest.simulasi() di Android Studio;
+ * keluaran acuan tersimpan di src/test/resources/hasil_simulasi.txt.
  *  T0  uji kebenaran (Procrustes, tanda pitch, invariansi EAR tanpa derau)
  *  E1  galat sudut menunduk: HEAD_RELATIVE vs EULER_OFFSET, pada berbagai posisi kamera + kepala menoleh/miring
  *  E2  klasifikasi mata per frame: DEROTATED vs RAW_2D vs DYNAMIC_THRESHOLD (paper ke-6, diberi kalibrasi 2 titik)

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  v5.3: layar bertahap.
+  Layar bertahap (lihat UiMode di MainActivity).
   - introPanel     : layar awal (pratinjau kamera digelapkan + teks + tombol "Mulai kalibrasi"). Tidak ada info lain.
   - countdownPanel : hitung mundur 3-2-1 + tombol Batal, di BAWAH supaya wajah di pratinjau tetap terlihat.
   - tvStatus       : instruksi kalibrasi, lalu status Aman / BAHAYA setelah kalibrasi selesai.
@@ -8,6 +8,7 @@
   - overlay        : visualisasi proses (tombol Visual); hanya setelah kalibrasi selesai.
 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#000000"
@@ -75,7 +76,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:minHeight="40dp"
-                android:text="Kalibrasi"
+                android:text="@string/btn_calib"
                 android:textAllCaps="false"
                 android:textSize="12sp" />
 
@@ -86,7 +87,7 @@
                 android:layout_marginLeft="4dp"
                 android:layout_weight="1"
                 android:minHeight="40dp"
-                android:text="Kalib. cepat"
+                android:text="@string/btn_quick"
                 android:textAllCaps="false"
                 android:textSize="12sp" />
 
@@ -97,7 +98,7 @@
                 android:layout_marginLeft="4dp"
                 android:layout_weight="1"
                 android:minHeight="40dp"
-                android:text="Visual: mati"
+                android:text="@string/btn_viz_off"
                 android:textAllCaps="false"
                 android:textSize="12sp" />
 
@@ -108,7 +109,7 @@
                 android:layout_marginLeft="4dp"
                 android:layout_weight="1"
                 android:minHeight="40dp"
-                android:text="Rincian"
+                android:text="@string/btn_detail"
                 android:textAllCaps="false"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -135,7 +136,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:gravity="center"
-                android:text="Tekan tombol berikut untuk memulai kalibrasi penuh. Setelah menekannya, tetap lihat ke arah jalan dengan mata terbuka."
+                android:text="@string/intro_title"
                 android:textColor="#FFFFFF"
                 android:textSize="18sp"
                 android:textStyle="bold" />
@@ -145,7 +146,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:gravity="center"
-                android:text="Pastikan motor berhenti dan wajah terlihat di kamera. Saat terdengar bunyi, pejamkan mata sampai bunyi berikutnya."
+                android:text="@string/intro_hint"
                 android:textColor="#DDDDDD"
                 android:textSize="13sp" />
 
@@ -168,7 +169,7 @@
                 android:minHeight="56dp"
                 android:paddingLeft="28dp"
                 android:paddingRight="28dp"
-                android:text="Mulai kalibrasi"
+                android:text="@string/btn_start"
                 android:textAllCaps="false"
                 android:textSize="18sp" />
         </LinearLayout>
@@ -194,7 +195,7 @@
             android:id="@+id/tvCountdown"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="3"
+            tools:text="3"
             android:textColor="#FFFFFF"
             android:textSize="64sp"
             android:textStyle="bold" />
@@ -204,7 +205,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:gravity="center"
-            android:text="Bersiap. Tatap lurus ke jalan."
+            android:text="@string/countdown_hint"
             android:textColor="#FFFFFF"
             android:textSize="14sp" />
 
@@ -214,7 +215,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:minHeight="40dp"
-            android:text="Batal"
+            android:text="@string/btn_cancel"
             android:textAllCaps="false"
             android:textSize="14sp" />
     </LinearLayout>
