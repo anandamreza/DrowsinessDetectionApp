@@ -462,4 +462,157 @@ class DrowsinessLogicTest {
         val d = StatusText.detail(r, eng, 120.0, 1.0, usingGpu = true, vizOn = false, diag = "FPS 15")
         assertTrue(d.lines().size == 5 && d.contains("GPU") && d.endsWith("FPS 15"))
     }
+
+    // ===================== Stabilitas: histeresis gerbang mata jauh =====================
+
+    /** Persentase frame dengan KEDUA mata terukur, ponsel di sekitar batas mata jauh dan kepala bergoyang kecil. */
+    private fun bothEyesMeasured(hystDeg: Double, mountAz: Double): Double {
+        val face = SyntheticFace(48, 0.6)
+        val m = SyntheticFace.Mount(mountAz, 30.0, 0.0)
+        val eng = DrowsinessEngine(DrowsyConfig(viewGate = ViewGate(farEyeHystDeg = hystDeg)))
+        var t = runFullCalibration(eng, face, m, 0L)
+        val rnd = Random(5)
+        var both = 0
+        var n = 0
+        repeat(300) {
+            val yaw = (rnd.nextDouble() * 2 - 1) * 4.0 // goyangan ±4°, seperti tangan/stang
+            val r = eng.update(t, pts(face.render(m, SyntheticFace.head(0.0, yaw, 0.0), 1.0)))
+            if (r.earRight != null && r.earLeft != null) both++
+            n++
+            t += 66
+        }
+        return 100.0 * both / n
+    }
+
+    @Test
+    fun farEyeHysteresisStopsEyeFlickerNearThreshold() {
+        // Mount sintetis ±33° -> posisi kamera terukur ±28–29° saat kalibrasi (tepat di bawah batas 30°); goyangan
+        // kepala ±4° membuatnya melintasi batas bolak-balik, seperti rekaman HP pada az ≈ -28°.
+        for (az in listOf(33.0, -33.0)) {
+            val off = bothEyesMeasured(0.0, az)
+            val on = bothEyesMeasured(5.0, az)
+            assertTrue("az $az: tanpa histeresis kedua mata $off%, seharusnya berkedip (< 90%)", off < 90.0)
+            assertTrue("az $az: dengan histeresis kedua mata $on%, seharusnya stabil (> 97%)", on > 97.0)
+        }
+        // Jauh di luar batas: mata jauh tetap dilepas walau ada histeresis
+        assertTrue(bothEyesMeasured(5.0, 50.0) < 5.0)
+    }
+
+    // ===================== Tampilan, sensor gerak, mode uji =====================
+
+    @Test
+    fun heldValueBridgesShortGapsOnly() {
+        val h = HeldValue(500)
+        assertEquals(0.8, h.update(0, 0.8)!!, 0.0)
+        assertEquals(0.8, h.update(100, null)!!, 0.0)   // celah 1 frame: tetap tampil
+        assertEquals(0.8, h.update(500, null)!!, 0.0)
+        assertEquals(null, h.update(600, null))          // lewat 0,5 s: kosong
+        assertEquals(null, h.update(700, null))
+        assertEquals(0.5, h.update(800, 0.5)!!, 0.0)
+    }
+
+    @Test
+    fun motionStatsGivesRmsAndRemovesGravity() {
+        val m = MotionStats()
+        repeat(200) { m.addGyro(0.0, 0.0, 1.0) }           // 1 rad/s
+        repeat(400) { m.addAccel(0.0, 0.0, 9.81) }         // diam: hanya gravitasi
+        var s = m.take()
+        assertEquals(Math.toDegrees(1.0), s.gyroDps, 1e-9)
+        assertTrue("diam terbaca ${s.accMs2} m/s²", s.accMs2 < 0.01)
+        // getaran sinus 2 m/s² amplitudo, 25 Hz, dicuplik 200 Hz: RMS ≈ 2/√2
+        for (i in 0 until 2000) m.addAccel(0.0, 0.0, 9.81 + 2.0 * Math.sin(2 * Math.PI * 25 * i / 200.0))
+        s = m.take()
+        assertEquals(2.0 / Math.sqrt(2.0), s.accMs2, 0.1)
+        assertTrue(m.take().gyroDps.isNaN())                // akumulator dikosongkan
+    }
+
+    @Test
+    fun testScriptHasBalancedRandomizedEvents() {
+        val a = TestScript.build(seed = 1, reps = 4)
+        val b = TestScript.build(seed = 2, reps = 4)
+        for (s in listOf(a, b)) {
+            assertEquals(4, s.count { it.kind == TestKind.EYE })
+            assertEquals(4, s.count { it.kind == TestKind.NOD })
+            assertEquals(4, s.count { it.kind == TestKind.GLANCE })
+            for (i in 1 until s.size) assertEquals(s[i - 1].endMs, s[i].startMs) // tanpa celah
+            assertTrue("durasi ${s.last().endMs} ms", s.last().endMs in 140_000L..200_000L)
+            // kejadian tidak pernah berurutan langsung: selalu dipisah jeda normal
+            for (i in 1 until s.size) assertTrue(s[i].kind == TestKind.NORMAL || s[i - 1].kind == TestKind.NORMAL)
+        }
+        assertTrue("urutan harus diacak", a.map { it.kind } != b.map { it.kind })
+    }
+
+    @Test
+    fun testRunnerCuesLabelsAndScoresAlarms() {
+        val steps = TestScript.build(seed = 3, reps = 2)
+        val cues = ArrayList<String>()
+        val run = TestRunner(steps) { cues.add(it) }
+        val t0 = 50_000L
+        run.start(t0)
+        var t = t0
+        // Sistem "sempurna": alarm 1 s setelah kejadian positif dimulai, sampai 0,5 s setelah selesai; tidak saat lirik.
+        while (run.update(t, alarmEye = isOn(steps, t - t0, TestKind.EYE), alarmNod = isOn(steps, t - t0, TestKind.NOD))) t += 66
+        assertTrue(run.finished)
+        assertEquals("Uji dimulai. Tatap jalan.", cues.first())
+        assertEquals("Uji selesai", cues.last())
+        assertEquals(2, cues.count { it == "Pejamkan mata" })
+        assertEquals(2, cues.count { it == "Buka mata" })
+        val labels = run.labels(zeroMs = 40_000L)
+        assertEquals(6, labels.size)
+        val eye0 = steps.first { it.kind == TestKind.EYE }
+        assertEquals(t0 + eye0.startMs - 40_000L, labels.first { it.kind == "EYE" }.startMs)
+        val e = run.summary()
+        assertEquals(2, e.eyeHit); assertEquals(2, e.eyeTotal)
+        assertEquals(2, e.nodHit); assertEquals(2, e.nodTotal)
+        assertEquals(0, e.negFalse); assertEquals(2, e.negTotal)
+        assertEquals(0L, e.falseAlarmMs)
+        assertTrue(e.eyeLatencyMs.all { it in 900L..1200L })
+    }
+
+    private fun isOn(steps: List<TestStep>, rel: Long, kind: TestKind) =
+        steps.any { it.kind == kind && rel >= it.startMs + 1000 && rel <= it.endMs + 500 }
+
+    @Test
+    fun evaluatorCountsGlanceAlarmsAsFalse() {
+        val labels = listOf(EventLabel(10_000, 13_000, "EYE"), EventLabel(30_000, 31_500, "NEG"))
+        val samples = (0..600).map { i ->
+            val t = i * 100L
+            AlarmSample(t, eye = false, nod = t in 30_500L..31_000L) // alarm hanya saat lirik
+        }
+        val e = EventEvaluator.evaluate(labels, samples)
+        assertEquals(0, e.eyeHit)
+        assertEquals(1, e.negFalse)
+        assertEquals(600L, e.falseAlarmMs) // 6 frame beralarm (30,5–31,0 s) × selang 100 ms
+    }
+
+    @Test
+    fun landmarkReaderSkipsTruncatedLastLine() {
+        val f = java.io.File.createTempFile("lm_", ".csv")
+        val n = 3 * FaceIdx.USED.size
+        val full = (0 until n).joinToString(",") { "1.00" }
+        f.writeText("#USED=" + FaceIdx.USED.joinToString(" ") + "\n#EV,100,START_FULL\n100,1,$full\n166,0\n233,1,1.00,2.00\n")
+        val rec = readLandmarkLog(f)
+        assertEquals(2, rec.frames.size)
+        assertEquals(1, rec.skipped)
+        assertEquals(listOf(0 to "START_FULL"), rec.events)
+        f.delete()
+    }
+
+    @Test
+    fun loggerWritesLabelsRelativeToFirstFrame() {
+        val dir = java.nio.file.Files.createTempDirectory("lab").toFile()
+        val logger = DiagnosticsLogger(dir, "uji", enableCsv = true, enableLandmarks = true)
+        val eng = DrowsinessEngine()
+        logger.record(5_000L, 100.0, 1.0, null, 10L, eng.update(5_000L, null), motion = MotionSample(12.0, 0.5), testStep = "EYE")
+        assertEquals(5_000L, logger.firstTMs)
+        assertEquals(null, logger.writeLabels(listOf(EventLabel(1_000, 4_000, "EYE")), "catatan"))
+        logger.close()
+        val lab = java.io.File(dir, "labels_${logger.baseName}.txt")
+        assertEquals(listOf(EventLabel(1_000, 4_000, "EYE")).map { it.toLine() }, readLabels(lab).map { it.toLine() })
+        val csv = java.io.File(dir, "log_${logger.baseName}.csv").readLines()
+        assertTrue(csv[0].endsWith(",gyroDps,accMs2,uji"))
+        assertTrue(csv[1].endsWith(",12.0,0.50,EYE"))
+        assertEquals(csv[0].split(',').size, csv[1].split(',').size)
+        dir.deleteRecursively()
+    }
 }

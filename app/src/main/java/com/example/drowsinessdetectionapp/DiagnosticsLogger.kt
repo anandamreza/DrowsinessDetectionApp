@@ -5,11 +5,12 @@ import java.io.File
 import java.util.Locale
 
 /**
- * Dua keluaran untuk analisis hasil pengujian:
+ * Keluaran untuk analisis hasil pengujian:
  *  1. log_*.csv  : satu baris per frame (sudut, EAR, keputusan, latensi) untuk analisis/grafik.
  *  2. lm_*.csv   : landmark mentah subset (FacePoints) per frame. File ini bisa DIPUTAR ULANG di laptop dengan
  *                  test/ReplayMain.kt untuk menjalankan semua mode (usulan vs pembanding) pada frame yang SAMA PERSIS
  *                  -> ablation berpasangan tanpa merekam ulang.
+ *  3. labels_*.txt: label kejadian dari mode uji (lihat TestMode.kt), berpasangan dengan lm_*.csv bernama sama.
  * Lokasi: Android/data/<package>/files/. Dipakai dari satu thread (thread hasil MediaPipe).
  * Kelas ini sengaja tidak memakai API Android supaya ikut terkompilasi di JVM.
  */
@@ -19,8 +20,15 @@ class DiagnosticsLogger(dir: File?, tag: String, enableCsv: Boolean, enableLandm
         private const val WIN = 60
         private const val HEADER =
             "tMs,phase,iRoi,gamma,face,inferMs,pitch,yaw,roll,dPitch,viewAz,viewEl,fitErr," +
-                "earR,earL,eyeScore,eyeState,closedFrac,nodMs,alarmNod,alarmEye,viz"
+                "earR,earL,eyeScore,eyeState,closedFrac,nodMs,alarmNod,alarmEye,viz,gyroDps,accMs2,uji"
     }
+
+    private val dir: File? = dir
+    /** Bagian nama file setelah awalan "lm_"/"log_": <tag>_<waktu>. */
+    val baseName = "${tag}_${System.currentTimeMillis()}"
+    /** tMs frame pertama yang dicatat (titik nol label); -1 bila belum ada frame. */
+    var firstTMs = -1L
+        private set
 
     private var csv: BufferedWriter? = null
     private var lm: BufferedWriter? = null
@@ -37,10 +45,9 @@ class DiagnosticsLogger(dir: File?, tag: String, enableCsv: Boolean, enableLandm
     private var filled = 0
 
     init {
-        val stamp = System.currentTimeMillis()
-        if (dir != null && enableCsv) csv = open(File(dir, "log_${tag}_$stamp.csv"), HEADER)
+        if (dir != null && enableCsv) csv = open(File(dir, "log_$baseName.csv"), HEADER)
         if (dir != null && enableLandmarks) {
-            lm = open(File(dir, "lm_${tag}_$stamp.csv"), "#USED=" + FaceIdx.USED.joinToString(" "))
+            lm = open(File(dir, "lm_$baseName.csv"), "#USED=" + FaceIdx.USED.joinToString(" "))
         }
     }
 
@@ -54,8 +61,13 @@ class DiagnosticsLogger(dir: File?, tag: String, enableCsv: Boolean, enableLandm
         tMs: Long, iRoi: Double, gamma: Double, face: FacePoints?, inferMs: Long,
         r: DrowsinessEngine.Result,
         /** true bila overlay visualisasi sedang menyala (untuk mengukur bebannya: bandingkan FPS/latensi viz=0 vs 1). */
-        viz: Boolean = false
+        viz: Boolean = false,
+        /** Intensitas getaran ponsel sejak frame sebelumnya (null bila sensor tidak dipakai). */
+        motion: MotionSample? = null,
+        /** Langkah mode uji yang sedang berjalan (NORMAL/EYE/NOD/NEG), kosong bila tidak sedang uji. */
+        testStep: String = ""
     ) {
+        if (firstTMs < 0) firstTMs = tMs
         ringT[idx] = tMs
         ringFace[idx] = face != null
         ringInfer[idx] = inferMs
@@ -89,6 +101,8 @@ class DiagnosticsLogger(dir: File?, tag: String, enableCsv: Boolean, enableLandm
                 sb.append(num(r.closedFraction, 2)).append(',').append(r.nodMs).append(',')
                 sb.append(if (r.alarmNod) 1 else 0).append(',').append(if (r.alarmEye) 1 else 0)
                 sb.append(',').append(if (viz) 1 else 0)
+                sb.append(',').append(num(motion?.gyroDps, 1)).append(',').append(num(motion?.accMs2, 2))
+                sb.append(',').append(testStep)
                 w.write(sb.toString()); w.newLine()
             } catch (e: Exception) { lastError = e.message; csv = null }
         }
@@ -121,6 +135,26 @@ class DiagnosticsLogger(dir: File?, tag: String, enableCsv: Boolean, enableLandm
             Locale.US, "FPS %.1f | latensi %.0f ms | wajah %d%% | mata terukur %d%%",
             fps, inf.toDouble() / filled, faces * 100 / filled, eyes * 50 / filled
         )
+    }
+
+    /**
+     * Tambahkan label kejadian ke labels_<baseName>.txt (dibuat bila belum ada). Waktu label relatif [firstTMs].
+     * @return pesan galat, atau null bila berhasil.
+     */
+    fun writeLabels(labels: List<EventLabel>, note: String): String? {
+        val d = dir ?: return "folder log tidak tersedia"
+        return try {
+            val f = File(d, "labels_$baseName.txt")
+            val fresh = !f.exists()
+            f.appendText(buildString {
+                if (fresh) append("# mulai_detik,akhir_detik,JENIS (detik dari frame pertama lm_$baseName.csv)\n")
+                append("# ").append(note).append('\n')
+                for (l in labels) append(l.toLine()).append('\n')
+            })
+            null
+        } catch (e: Exception) {
+            e.message ?: "gagal menulis label"
+        }
     }
 
     /** Tulis isi buffer ke disk (dipanggil saat aplikasi ke latar belakang, supaya data tidak hilang bila dimatikan). */

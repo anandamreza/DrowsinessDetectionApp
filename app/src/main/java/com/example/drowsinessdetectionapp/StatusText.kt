@@ -8,6 +8,7 @@ import java.util.Locale
  *  - [status] : lapis 1, satu baris besar di atas (instruksi kalibrasi / Aman / BAHAYA).
  *  - [color]  : warna latar lapis 1 (ARGB).
  *  - [detail] : lapis 2, rincian angka kecil di bawah (baris pendek supaya tidak membungkus di layar sempit).
+ *  - [testStatus] : lapis 1 saat mode uji berjalan.
  */
 object StatusText {
 
@@ -45,7 +46,7 @@ object StatusText {
      */
     fun detail(
         r: DrowsinessEngine.Result, engine: DrowsinessEngine, iRoi: Double, gamma: Double,
-        usingGpu: Boolean, vizOn: Boolean, diag: String
+        usingGpu: Boolean, vizOn: Boolean, diag: String, motion: MotionSample? = null, extra: String? = null
     ): String {
         fun f(v: Double?, d: Int = 0) = v?.let { String.format(Locale.US, "%.${d}f", it) } ?: "-"
         return buildString {
@@ -62,9 +63,40 @@ object StatusText {
                 .append(if (usingGpu) "GPU" else "CPU").append(" | visual ").append(if (vizOn) "nyala" else "mati")
                 .append('\n')
             append(diag)
+            if (motion != null && !(motion.gyroDps.isNaN() && motion.accMs2.isNaN())) {
+                append("\nGetar: putar ").append(f(motion.gyroDps.takeIf { !it.isNaN() })).append("°/s | percepatan ")
+                    .append(f(motion.accMs2.takeIf { !it.isNaN() }, 1)).append(" m/s²")
+            }
+            extra?.let { append('\n').append(it) }
         }
+    }
+
+    /** Status besar saat mode uji: nomor kejadian + instruksi, ditambah tanda bila alarm sedang menyala. */
+    fun testStatus(t: TestRunner, r: DrowsinessEngine.Result): String {
+        val step = t.current
+        val instr = step?.kind?.instruction ?: "selesai"
+        val no = if (step?.kind == TestKind.NORMAL || step == null) "" else " ${t.eventNo}/${t.stepCount}"
+        return "UJI$no · $instr" + if (r.alarm) " · ALARM" else ""
     }
 
     /** Sama dengan android.graphics.Color.argb, tanpa bergantung pada Android. */
     private fun argb(a: Int, r: Int, g: Int, b: Int): Int = (a shl 24) or (r shl 16) or (g shl 8) or b
+}
+
+/**
+ * Menahan nilai terakhir selama [holdMs] saat data hilang sesaat (1-2 frame), supaya batang di layar tidak berkedip.
+ * Hanya untuk TAMPILAN; keputusan alarm tetap memakai nilai mentah. Lewat [holdMs], nilai menjadi null (kosong).
+ */
+class HeldValue(private val holdMs: Long) {
+    private var value: Double? = null
+    private var lastMs = 0L
+
+    fun update(tMs: Long, v: Double?): Double? {
+        if (v != null) { value = v; lastMs = tMs; return v }
+        if (value != null && tMs - lastMs <= holdMs) return value
+        value = null
+        return null
+    }
+
+    fun reset() { value = null }
 }

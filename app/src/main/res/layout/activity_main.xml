@@ -4,7 +4,7 @@
   - introPanel     : layar awal (pratinjau kamera digelapkan + teks + tombol "Mulai kalibrasi"). Tidak ada info lain.
   - countdownPanel : hitung mundur 3-2-1 + tombol Batal, di BAWAH supaya wajah di pratinjau tetap terlihat.
   - tvStatus       : instruksi kalibrasi, lalu status Aman / BAHAYA setelah kalibrasi selesai.
-  - bottomPanel    : rincian angka + 4 tombol; hanya tampil setelah kalibrasi selesai.
+  - bottomPanel    : rincian angka + 5 tombol (Kalibrasi, Kalib. cepat, Visual, Rincian, Uji); setelah kalibrasi.
   - overlay        : visualisasi proses (tombol Visual); hanya setelah kalibrasi selesai.
 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -78,7 +78,9 @@
                 android:minHeight="40dp"
                 android:text="@string/btn_calib"
                 android:textAllCaps="false"
-                android:textSize="12sp" />
+                android:textSize="11sp"
+                android:paddingLeft="2dp"
+                android:paddingRight="2dp" />
 
             <Button
                 android:id="@+id/btnQuick"
@@ -89,7 +91,9 @@
                 android:minHeight="40dp"
                 android:text="@string/btn_quick"
                 android:textAllCaps="false"
-                android:textSize="12sp" />
+                android:textSize="11sp"
+                android:paddingLeft="2dp"
+                android:paddingRight="2dp" />
 
             <Button
                 android:id="@+id/btnViz"
@@ -100,7 +104,9 @@
                 android:minHeight="40dp"
                 android:text="@string/btn_viz_off"
                 android:textAllCaps="false"
-                android:textSize="12sp" />
+                android:textSize="11sp"
+                android:paddingLeft="2dp"
+                android:paddingRight="2dp" />
 
             <Button
                 android:id="@+id/btnDetail"
@@ -111,7 +117,22 @@
                 android:minHeight="40dp"
                 android:text="@string/btn_detail"
                 android:textAllCaps="false"
-                android:textSize="12sp" />
+                android:textSize="11sp"
+                android:paddingLeft="2dp"
+                android:paddingRight="2dp" />
+
+            <Button
+                android:id="@+id/btnTest"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="4dp"
+                android:layout_weight="1"
+                android:minHeight="40dp"
+                android:text="@string/btn_test"
+                android:textAllCaps="false"
+                android:textSize="11sp"
+                android:paddingLeft="2dp"
+                android:paddingRight="2dp" />
         </LinearLayout>
     </LinearLayout>
 

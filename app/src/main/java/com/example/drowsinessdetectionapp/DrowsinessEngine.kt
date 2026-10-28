@@ -500,6 +500,10 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
     private val closedB = ArrayList<Double>()
     private var openMean = 0.3 // rata-rata baseline EAR terbuka kedua mata (untuk konversi koefisien dynamic threshold)
 
+    /** Status gerbang mata sisi jauh (histeresis), lihat [farEyeAllowed]. */
+    private var rightEyeOn = true
+    private var leftEyeOn = true
+
     // ---- Hitung mundur (mode manual) ----
     private var countdownStartMs = NONE
     private var countdownLastFaceMs = NONE
@@ -581,6 +585,8 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
 
     private fun restartCalibration() {
         phase = if (cfg.manualStart) Phase.IDLE else Phase.WAITING_FACE
+        rightEyeOn = true
+        leftEyeOn = true
         calibStartMs = NONE
         calibFrames.clear()
         closedStartMs = NONE
@@ -597,17 +603,37 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
         PoseMode.EULER_OFFSET -> doubleArrayOf(h.camPitchOffset, h.camYawOffset, h.camRollOffset)
     }
 
+    /**
+     * Gerbang mata sisi jauh dengan histeresis. Kamera di sisi kiri subjek (viewAz > 0) -> mata kanan jauh.
+     * strict = true (sampel kalibrasi): batas dalam saja, tanpa status. strict = false: mata yang sedang dipakai baru
+     * dilepas di atas batas luar, mata yang sedang dilepas baru dipakai lagi di bawah batas dalam.
+     */
+    private fun farEyeAllowed(h: HeadState, strict: Boolean): BooleanArray {
+        val enter = cfg.viewGate.farEyeMaxAzDeg
+        val exit = enter + cfg.viewGate.farEyeHystDeg
+        if (strict) return booleanArrayOf(h.viewAz <= enter, -h.viewAz <= enter)
+        rightEyeOn = h.viewAz <= if (rightEyeOn) exit else enter
+        leftEyeOn = -h.viewAz <= if (leftEyeOn) exit else enter
+        return booleanArrayOf(rightEyeOn, leftEyeOn)
+    }
+
     /** EAR [kanan, kiri] sesuai mode mata aktif; null bila mata ini tidak boleh dipakai pada frame ini. */
-    private fun eyeRatios(h: HeadState): Array<Double?> {
+    private fun eyeRatios(h: HeadState, strict: Boolean = false): Array<Double?> {
         val ok = { v: Double -> !v.isNaN() && v >= cfg.ratioSaneMin && v <= cfg.ratioSaneMax }
         return when (cfg.eyeMode) {
             EyeMode.POSE_COMPENSATED -> {
                 if (abs(h.yaw) > cfg.eyeMaxRelYawDeg) arrayOf(null, null)
-                else arrayOf(h.earRightComp.takeIf(ok), h.earLeftComp.takeIf(ok))
+                else {
+                    val far = farEyeAllowed(h, strict)
+                    arrayOf(h.earRightComp.takeIf { far[0] && ok(it) }, h.earLeftComp.takeIf { far[1] && ok(it) })
+                }
             }
             EyeMode.DEROTATED_3D -> {
                 if (abs(h.yaw) > cfg.eyeMaxRelYawDeg) arrayOf(null, null)
-                else arrayOf(h.earRightHead.takeIf(ok), h.earLeftHead.takeIf(ok))
+                else {
+                    val far = farEyeAllowed(h, strict)
+                    arrayOf(h.earRightHead.takeIf { far[0] && ok(it) }, h.earLeftHead.takeIf { far[1] && ok(it) })
+                }
             }
             EyeMode.RAW_2D, EyeMode.DYNAMIC_THRESHOLD -> {
                 if (abs(h.camYawOffset) > cfg.eyeMaxAbsYawDeg) arrayOf(null, null)
@@ -773,7 +799,7 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
         val rightSeries = ArrayList<Double>()
         val leftSeries = ArrayList<Double>()
         for (s in states) {
-            val r = eyeRatios(s)
+            val r = eyeRatios(s, strict = true)
             r[0]?.let { rightSeries.add(it) }
             r[1]?.let { leftSeries.add(it) }
         }
@@ -791,6 +817,10 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
         openMean = if (opens.isEmpty()) 0.3 else opens.average()
 
         val v = states.map { it.viewAz }
+        // Status awal gerbang mata jauh mengikuti posisi kamera saat kalibrasi (batas dalam).
+        val azCal = percentile(v, 50.0)
+        rightEyeOn = azCal <= cfg.viewGate.farEyeMaxAzDeg
+        leftEyeOn = -azCal <= cfg.viewGate.farEyeMaxAzDeg
         val e = states.map { it.viewEl }
         calibSummary = String.format(
             Locale.US,

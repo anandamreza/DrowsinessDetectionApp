@@ -19,6 +19,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - satu wajah, tanpa blendshape (tidak dipakai, menghemat waktu);
  *  - maksimal SATU frame sedang diproses (flag [busy]); frame baru saat sibuk langsung dibuang, sehingga antrean
  *    tidak menumpuk dan latensi tidak membengkak ketika ponsel panas/throttling;
+ *  - [busy] dilepas begitu hasil keluar, SEBELUM listener bekerja, sehingga kamera bisa menyiapkan frame berikutnya
+ *    selagi hasil diproses. Karena itu pemanggil wajib memakai minimal DUA bitmap bergantian (lihat MainActivity),
+ *    dan bitmap milik hasil ini diberikan ke listener sebagai [Listener.onFace] frame;
  *  - pada mode video/live, MediaPipe melacak wajah antar frame sehingga detektor wajah tidak perlu dijalankan
  *    setiap frame.
  *
@@ -36,8 +39,9 @@ class FaceLandmarkerHelper(
          * @param imgW,imgH ukuran bitmap yang diproses (setelah rotasi).
          * @param tMs timestamp frame (ms, uptime) yang diberikan saat [detectAsync].
          * @param inferenceMs waktu dari pengiriman frame sampai hasil keluar.
+         * @param frame bitmap yang diproses untuk hasil ini (jangan diubah; berlaku sampai callback berikutnya).
          */
-        fun onFace(landmarks: FloatArray?, imgW: Int, imgH: Int, tMs: Long, inferenceMs: Long)
+        fun onFace(landmarks: FloatArray?, imgW: Int, imgH: Int, tMs: Long, inferenceMs: Long, frame: Bitmap?)
         fun onError(message: String)
     }
 
@@ -56,6 +60,7 @@ class FaceLandmarkerHelper(
     @Volatile private var lastTs = 0L
     @Volatile private var curW = 0
     @Volatile private var curH = 0
+    @Volatile private var curBitmap: Bitmap? = null
 
     /** Panggil di thread latar (memuat model memakan waktu). */
     fun setup() {
@@ -107,7 +112,8 @@ class FaceLandmarkerHelper(
     }
 
     /**
-     * Kirim satu frame. Bitmap TIDAK boleh diubah sampai callback berikutnya datang (dijamin oleh [busy]).
+     * Kirim satu frame. Bitmap TIDAK boleh diubah sampai callback hasilnya SELESAI; karena [busy] dilepas di awal
+     * callback, pemanggil harus bergantian memakai minimal dua bitmap.
      * @return false bila frame tidak dikirim.
      */
     fun detectAsync(bitmap: Bitmap): Boolean {
@@ -119,6 +125,7 @@ class FaceLandmarkerHelper(
         busySinceMs = ts
         curW = bitmap.width
         curH = bitmap.height
+        curBitmap = bitmap
         return try {
             val mp: MPImage = BitmapImageBuilder(bitmap).build()
             lm.detectAsync(mp, ts)
@@ -144,11 +151,14 @@ class FaceLandmarkerHelper(
                 }
             }
         }
-        try {
-            listener.onFace(arr, curW, curH, ts, infer)
-        } finally {
-            busy.set(false)
-        }
+        // Ambil data milik frame ini dulu, lalu lepas busy: kamera boleh mengirim frame berikutnya (ke bitmap lain)
+        // selagi listener bekerja. Hasil MediaPipe LIVE_STREAM keluar berurutan di satu thread, jadi bitmap ini baru
+        // dipakai ulang setelah callback ini selesai.
+        val w = curW
+        val h = curH
+        val bmp = curBitmap
+        busy.set(false)
+        listener.onFace(arr, w, h, ts, infer, bmp)
     }
 
     private fun onRuntimeError(e: RuntimeException) {

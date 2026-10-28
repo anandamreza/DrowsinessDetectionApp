@@ -15,4 +15,6 @@
     <string name="btn_quick">Kalib. cepat</string>
     <string name="btn_viz_off">Visual: mati</string>
     <string name="btn_detail">Rincian</string>
+    <string name="btn_test">Uji</string>
+    <string name="btn_test_stop">Stop uji</string>
 </resources>

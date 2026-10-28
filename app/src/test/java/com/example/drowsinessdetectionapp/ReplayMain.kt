@@ -8,16 +8,15 @@ import java.util.Locale
  * dengan label kebenaran dasar. Ini membuat ablation berpasangan: setiap mode melihat frame yang identik.
  *
  * Pemakaian:  ReplayMain <lm_xxx.csv> [labels.txt]
- * labels.txt: satu kejadian per baris "mulai_detik,akhir_detik,JENIS" dengan JENIS = EYE atau NOD,
- *             detik dihitung dari baris data pertama. Baris diawali # diabaikan.
+ * labels.txt: satu kejadian per baris "mulai_detik,akhir_detik,JENIS" dengan JENIS = EYE, NOD, atau NEG (kejadian yang
+ *             TIDAK boleh memicu alarm, mis. lirik ke bawah sebentar); detik dihitung dari baris data pertama.
+ *             Baris diawali # diabaikan. Mode uji di aplikasi menulis file ini otomatis (labels_<nama>.txt).
  *
  * Rekaman berisi baris "#EV,tMs,START_FULL|START_QUICK|CANCEL" (tombol pengguna). Bila ada, mesin diputar dalam
  * mode manual dan tombol "ditekan ulang" pada frame yang sama, sehingga kalibrasi mulai di titik yang sama dengan
  * di HP. Rekaman tanpa #EV (dibuat sebelum ada layar awal) diputar dengan kalibrasi otomatis di wajah pertama.
  *
- * Metrik tingkat kejadian (event-level):
- *  - kejadian terdeteksi bila alarm jenis yang sesuai berbunyi dalam [mulai, akhir + toleransi];
- *  - alarm palsu = total detik alarm di luar semua kejadian (+ toleransi), dilaporkan per menit.
+ * Metrik tingkat kejadian dihitung oleh [EventEvaluator] (sama persis dengan ringkasan mode uji di aplikasi).
  */
 object ReplayMain {
     @JvmStatic
@@ -39,12 +38,11 @@ object ReplayMain {
             "PAPER-6  EULER_OFFSET + DYNAMIC_THRESHOLD" to DrowsyConfig(poseMode = PoseMode.EULER_OFFSET, eyeMode = EyeMode.DYNAMIC_THRESHOLD)
         ).map { (n, c) -> n to c.copy(manualStart = rec.events.isNotEmpty()) }
         if (rec.events.isNotEmpty()) println("Tombol terekam: " + rec.events.joinToString { it.second })
-        val tolMs = 1500L
+        if (rec.skipped > 0) println("Dilewati ${rec.skipped} baris terpotong (aplikasi ditutup saat menulis).")
+        if (labels.isEmpty()) println("PERHATIAN: tanpa label, SEMUA alarm (termasuk saat sengaja memejam/menunduk) dihitung alarm palsu.")
         for ((name, cfg) in modes) {
             val eng = DrowsinessEngine(cfg)
-            val eyeOn = ArrayList<Long>(); val nodOn = ArrayList<Long>()
-            var prevT = t0
-            var falseMs = 0L
+            val samples = ArrayList<AlarmSample>(frames.size)
             var ev = 0
             for ((i, f) in frames.withIndex()) {
                 val (t, fp) = f
@@ -57,53 +55,43 @@ object ReplayMain {
                     ev++
                 }
                 val r = eng.update(t, fp)
-                val dt = t - prevT; prevT = t
-                val rel = t - t0
-                if (r.alarmEye) eyeOn.add(rel)
-                if (r.alarmNod) nodOn.add(rel)
-                if (r.alarm && labels.none { rel >= it.startMs && rel <= it.endMs + tolMs }) falseMs += dt
+                samples.add(AlarmSample(t - t0, r.alarmEye, r.alarmNod))
             }
-            val eyeEv = labels.filter { it.kind == "EYE" }
-            val nodEv = labels.filter { it.kind == "NOD" }
-            val eyeHit = eyeEv.count { e -> (eyeOn + nodOn).any { it in e.startMs..(e.endMs + tolMs) } }
-            val nodHit = nodEv.count { e -> (nodOn + eyeOn).any { it in e.startMs..(e.endMs + tolMs) } }
-            println(String.format(l, "%-44s | microsleep %d/%d | menunduk %d/%d | alarm palsu %.1f s/menit | %s",
-                name, eyeHit, eyeEv.size, nodHit, nodEv.size, falseMs / 1000.0 / durMin.coerceAtLeast(1e-6),
+            val e = EventEvaluator.evaluate(labels, samples)
+            println(String.format(l, "%-44s | %s | %s", name, e.text(),
                 eng.calibSummary.substringAfter("posisi kamera ").substringBefore(" |")))
         }
     }
 }
 
-class Label(val startMs: Long, val endMs: Long, val kind: String)
-
-fun readLabels(f: File): List<Label> = f.readLines()
-    .map { it.trim() }
-    .filter { it.isNotEmpty() && !it.startsWith("#") }
-    .map { line ->
-        val p = line.split(',').map { it.trim() }
-        Label((p[0].toDouble() * 1000).toLong(), (p[1].toDouble() * 1000).toLong(), p[2].uppercase())
-    }
-
 /** frames = (tMs, landmark/null); events = (indeks frame berikutnya, NAMA tombol). */
-class LandmarkLog(val frames: List<Pair<Long, FacePoints?>>, val events: List<Pair<Int, String>>)
+class LandmarkLog(val frames: List<Pair<Long, FacePoints?>>, val events: List<Pair<Int, String>>, val skipped: Int = 0)
 
 fun readLandmarks(f: File): List<Pair<Long, FacePoints?>> = readLandmarkLog(f).frames
 
+/**
+ * Baca lm_*.csv. Baris yang terpotong (aplikasi ditutup paksa saat menulis) dilewati dan dihitung di [LandmarkLog.skipped].
+ */
 fun readLandmarkLog(f: File): LandmarkLog {
     val lines = f.readLines()
+    require(lines.isNotEmpty()) { "${f.name} kosong (aplikasi ditutup sebelum sempat menulis)" }
     val header = lines.first()
     require(header.startsWith("#USED=")) { "Bukan file lm_*.csv" }
     val used = header.removePrefix("#USED=").trim().split(' ').map { it.toInt() }
     require(used == FaceIdx.USED.toList()) { "Daftar indeks landmark berbeda dengan versi aplikasi ini" }
     val frames = ArrayList<Pair<Long, FacePoints?>>()
     val events = ArrayList<Pair<Int, String>>()
+    val nValues = 3 * used.size
+    var skipped = 0
     for (line in lines.drop(1)) {
         if (line.isBlank()) continue
         if (line.startsWith("#EV,")) { events.add(frames.size to line.split(',')[2].trim()); continue }
         if (line.startsWith("#")) continue
         val p = line.split(',')
-        val t = p[0].toLong()
-        frames.add(if (p[1] == "0") t to null else t to FacePoints(DoubleArray(p.size - 2) { p[it + 2].toDouble() }))
+        val t = p[0].toLongOrNull()
+        val ok = t != null && ((p.size == 2 && p[1] == "0") || (p.size == 2 + nValues && p[1] == "1"))
+        if (!ok) { skipped++; continue }
+        frames.add(if (p[1] == "0") t!! to null else t!! to FacePoints(DoubleArray(nValues) { p[it + 2].toDouble() }))
     }
-    return LandmarkLog(frames, events)
+    return LandmarkLog(frames, events, skipped)
 }

@@ -110,12 +110,19 @@ class HeadState(
     val headFrame: DoubleArray
 )
 
-/** Konfigurasi gerbang sudut pandang mata. */
+/** Konfigurasi gerbang sudut pandang mata dan pencocokan bentuk wajah. */
 data class ViewGate(
     val farEyeMaxAzDeg: Double = 30.0,  // mata sisi jauh mulai tertutup hidung di atas sudut ini
+    // Histeresis gerbang mata jauh: mata yang sedang dipakai baru dilepas di atas farEyeMaxAzDeg + ini, dan baru
+    // dipakai lagi di bawah farEyeMaxAzDeg. Tanpa histeresis, posisi ponsel di sekitar ±30° membuat mata itu
+    // hilang-timbul setiap kali tangan/stang bergoyang sedikit (terlihat di rekaman: 35% frame pada az ≈ -28°).
+    val farEyeHystDeg: Double = 5.0,
     val maxAzDeg: Double = 70.0,
     val maxElDeg: Double = 60.0,
-    val maxFitError: Double = 0.08      // fitError di atas ini = landmark tidak konsisten, frame mata dibuang
+    // fitError di atas ini = landmark tidak konsisten, frame mata dibuang. Pada rekaman nyata, frame yang ditolak
+    // terutama muncul saat kepala menoleh (jaring MediaPipe berubah bentuk secara menyeluruh, bukan 1-2 titik pencilan).
+    // Nilai 0,08 belum divalidasi dengan data berlabel; tentukan ulang dari rekaman mode uji.
+    val maxFitError: Double = 0.08
 )
 
 /**
@@ -148,9 +155,11 @@ class NeutralModel private constructor(
         val fitErr = Geo.rmsResidual(ref, cur, rd) / eyeSpan
         val okFit = fitErr <= gate.maxFitError
         val bothOk = okFit && abs(az) <= gate.maxAzDeg && abs(el) <= gate.maxElDeg
-        // Mata kanan subjek ada di x<0 kerangka kepala (side = -1); kamera di sisi kiri subjek (az>0) -> mata kanan = jauh.
-        val rightOk = bothOk && !(az > 0 && az > gate.farEyeMaxAzDeg)
-        val leftOk = bothOk && !(az < 0 && -az > gate.farEyeMaxAzDeg)
+        // Mata kanan subjek ada di x<0 kerangka kepala; kamera di sisi kiri subjek (az>0) -> mata kanan = jauh.
+        // Di sini dipakai batas LUAR (dengan histeresis); batas dalam diterapkan DrowsinessEngine sesuai status mata.
+        val farLimit = gate.farEyeMaxAzDeg + gate.farEyeHystDeg
+        val rightOk = bothOk && az <= farLimit
+        val leftOk = bothOk && -az <= farLimit
 
         return HeadState(
             pitch = e[0], yaw = e[1], roll = e[2],

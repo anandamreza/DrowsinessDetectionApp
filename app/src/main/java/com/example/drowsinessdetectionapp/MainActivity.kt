@@ -41,6 +41,11 @@ import java.util.concurrent.atomic.AtomicInteger
  *   RUNNING     : status Aman/BAHAYA, rincian, tombol Kalibrasi / Kalib. cepat / Visual / Rincian.
  *
  * Tombol kalibrasi dicatat ke lm_*.csv (#EV) supaya ReplayMain bisa memutar ulang dengan titik mulai yang sama.
+ * Tombol "Uji" menjalankan mode uji terjadwal (TestMode.kt): aba-aba suara, label otomatis, ringkasan hasil.
+ * Getaran ponsel (MotionMeter) dicatat ke log untuk analisis; belum dipakai untuk keputusan alarm.
+ *
+ * Pipeline frame: dua bitmap kerja bergantian. FaceLandmarkerHelper melepas status sibuk begitu hasil keluar,
+ * sehingga kamera bisa menyiapkan frame berikutnya selagi hasil sebelumnya diproses di sini.
  * Memutar ponsel membuat Activity dibuat ulang (kembali ke layar awal); ini disengaja karena ponsel yang diputar
  * berarti posisinya berubah dan harus dikalibrasi ulang.
  */
@@ -62,6 +67,7 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
     private lateinit var tvCountdown: TextView
     private lateinit var tvCountdownHint: TextView
     private lateinit var btnCancel: Button
+    private lateinit var btnTest: Button
     private lateinit var cameraExecutor: ExecutorService
     private lateinit var setupExecutor: ExecutorService
 
@@ -69,10 +75,15 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
     private lateinit var engine: DrowsinessEngine
     private lateinit var alarm: AlarmController
     private lateinit var logger: DiagnosticsLogger
+    private lateinit var motion: MotionMeter
+    private lateinit var voice: VoiceCue
     private val lightGate = LightGate()
 
-    // Bitmap kerja yang dipakai ulang (aman karena maksimal 1 frame sedang diproses MediaPipe)
-    @Volatile private var frameBmp: Bitmap? = null
+    // Dua bitmap kerja bergantian + kecerahan/gamma milik masing-masing (lihat komentar kelas).
+    private val frameBufs = arrayOfNulls<Bitmap>(2)
+    private val bufIRoi = DoubleArray(2)
+    private val bufGamma = DoubleArray(2) { 1.0 }
+    private var nextBuf = 0
     private val rotMatrix = Matrix()
     private val rect = RectF()
 
@@ -89,9 +100,16 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
     private var lastCountdownSec = 0
     private var uiMode = UiMode.INTRO
     private var detailOn = true
-    @Volatile private var lastIRoi = 0.0
-    @Volatile private var lastGamma = 1.0
     private var lastSentMs = 0L
+    /** Mode uji (diakses hanya di thread hasil). Permintaan mulai/berhenti dari tombol lewat [testRequest]. */
+    private var test: TestRunner? = null
+    private val testRequest = AtomicInteger(TEST_NONE)
+    @Volatile private var lastTestSummary: String? = null
+    /** Status tombol Uji di thread UI (true = sedang uji, tombol bertuliskan "Stop uji"). */
+    private var testUi = false
+    /** Penahan tampilan batang (bukan keputusan): kedipan data 1-2 frame tidak membuat batang kosong. */
+    private val eyeShown = HeldValue(DISPLAY_HOLD_MS)
+    private val pitchShown = HeldValue(DISPLAY_HOLD_MS)
     private var lastUiMs = 0L
     private var lastPhase: DrowsinessEngine.Phase? = null
 
@@ -116,6 +134,7 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         tvCountdown = findViewById(R.id.tvCountdown)
         tvCountdownHint = findViewById(R.id.tvCountdownHint)
         btnCancel = findViewById(R.id.btnCancel)
+        btnTest = findViewById(R.id.btnTest)
         cameraExecutor = Executors.newSingleThreadExecutor()
         setupExecutor = Executors.newSingleThreadExecutor()
 
@@ -137,6 +156,8 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
             ENABLE_CSV_LOG, ENABLE_LANDMARK_LOG
         )
         logger.lastError?.let { Log.w(TAG, it) }
+        motion = MotionMeter(this)
+        voice = VoiceCue(this) { alarm.cue() }
 
         helper = FaceLandmarkerHelper(this, this, preferGpu = PREFER_GPU)
         setupExecutor.execute { helper.setup() }
@@ -176,6 +197,16 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         btnDetail.setOnClickListener {
             detailOn = !detailOn
             tvDetail.visibility = if (detailOn) View.VISIBLE else View.GONE
+        }
+        btnTest.setOnClickListener {
+            if (!testUi) {
+                testUi = true
+                testRequest.set(TEST_START)
+                btnTest.text = getString(R.string.btn_test_stop)
+                toast("Mode uji ±3 menit: ikuti aba-aba suara. Alarm tidak berbunyi selama uji (hanya dicatat).")
+            } else {
+                testRequest.set(TEST_STOP)
+            }
         }
     }
 
@@ -240,13 +271,17 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         try {
             val now = android.os.SystemClock.uptimeMillis()
             if (!analysisOn || helper.isBusy() || now - lastSentMs < 1000L / MAX_FPS) return
+            val k = nextBuf
             val src = proxy.toBitmap()
-            val bmp = uprightCopy(src, proxy.imageInfo.rotationDegrees)
+            val bmp = uprightCopy(src, proxy.imageInfo.rotationDegrees, k)
             src.recycle()
             lightGate.process(bmp, lastFaceRoi, LIGHT_GATE_ENABLED)
-            lastIRoi = lightGate.lastMean
-            lastGamma = lightGate.gamma
-            if (helper.detectAsync(bmp)) lastSentMs = now
+            bufIRoi[k] = lightGate.lastMean
+            bufGamma[k] = lightGate.gamma
+            if (helper.detectAsync(bmp)) {
+                lastSentMs = now
+                nextBuf = 1 - k
+            }
         } catch (e: Throwable) {
             Log.e(TAG, "Gagal memproses frame", e)
         } finally {
@@ -254,14 +289,14 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         }
     }
 
-    /** Putar ke orientasi tegak ke bitmap kerja yang dipakai ulang (tanpa cermin: kamera analisis tidak tercermin). */
-    private fun uprightCopy(src: Bitmap, rotation: Int): Bitmap {
+    /** Putar ke orientasi tegak ke bitmap kerja ke-[k] (tanpa cermin: kamera analisis tidak tercermin). */
+    private fun uprightCopy(src: Bitmap, rotation: Int, k: Int): Bitmap {
         val w = if (rotation % 180 == 0) src.width else src.height
         val h = if (rotation % 180 == 0) src.height else src.width
-        var out = frameBmp
+        var out = frameBufs[k]
         if (out == null || out.width != w || out.height != h) {
             out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            frameBmp = out
+            frameBufs[k] = out
         }
         rotMatrix.reset()
         rotMatrix.postRotate(rotation.toFloat())
@@ -274,7 +309,10 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
 
     // ===================== Callback MediaPipe (thread hasil, berurutan) =====================
 
-    override fun onFace(landmarks: FloatArray?, imgW: Int, imgH: Int, tMs: Long, inferenceMs: Long) {
+    override fun onFace(landmarks: FloatArray?, imgW: Int, imgH: Int, tMs: Long, inferenceMs: Long, frame: Bitmap?) {
+        val k = if (frame != null && frame === frameBufs[1]) 1 else 0
+        val iRoi = bufIRoi[k]
+        val gamma = bufGamma[k]
         // Tombol dicatat ke lm_*.csv SEBELUM frame ini, lalu dijalankan pada frame yang sama (bisa diputar ulang).
         when (recalRequest.getAndSet(RECAL_NONE)) {
             RECAL_FULL -> { logger.event(tMs, "START_FULL"); engine.startCountdown(tMs, quick = false) }
@@ -332,20 +370,30 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
                 tvCountdownHint.text = hint
             }
         }
-        alarm.set(!paused && r.phase == DrowsinessEngine.Phase.RUNNING && r.alarm)
+        updateTest(tMs, r)
+        val testing = test != null
+        // Selama mode uji alarm tidak berbunyi (aba-aba tetap terdengar dan subjek tidak "dilatih" oleh alarm);
+        // alarm tetap dihitung dan dicatat di log.
+        alarm.set(!paused && !testing && r.phase == DrowsinessEngine.Phase.RUNNING && r.alarm)
         val viz = vizOn
-        logger.record(tMs, lastIRoi, lastGamma, face, inferenceMs, r, viz)
+        val mot = motion.stats.take()
+        logger.record(tMs, iRoi, gamma, face, inferenceMs, r, viz, mot, test?.current?.kind?.label ?: "")
+        val eyeDisp = eyeShown.update(tMs, r.eyeScore)
+        val pitchDisp = pitchShown.update(tMs, r.deltaPitch)
 
-        // Bitmap yang baru diproses MediaPipe masih utuh di sini: kamera tidak menulis frame baru sebelum callback ini selesai.
-        if (viz && r.phase == DrowsinessEngine.Phase.RUNNING) frameBmp?.let { overlay.submit(it, overlayInfo(landmarks, r)) }
+        // Bitmap milik hasil ini tidak ditimpa kamera sebelum callback ini selesai (dua bitmap bergantian).
+        if (viz && r.phase == DrowsinessEngine.Phase.RUNNING) frame?.let { overlay.submit(it, overlayInfo(landmarks, r, iRoi, gamma, eyeDisp, pitchDisp)) }
 
         val calibOrRun = r.phase == DrowsinessEngine.Phase.RUNNING || r.phase == DrowsinessEngine.Phase.CALIBRATING ||
             r.phase == DrowsinessEngine.Phase.CALIBRATING_CLOSED || r.phase == DrowsinessEngine.Phase.WAITING_FACE
         if (calibOrRun && tMs - lastUiMs >= 160) {
             lastUiMs = tMs
-            val status = StatusText.status(r)
+            val status = test?.let { StatusText.testStatus(it, r) } ?: StatusText.status(r)
             val color = StatusText.color(r)
-            val detail = StatusText.detail(r, engine, lastIRoi, lastGamma, helper.usingGpu, vizOn, logger.summary())
+            val detail = StatusText.detail(
+                r, engine, iRoi, gamma, helper.usingGpu, vizOn, logger.summary(), mot,
+                lastTestSummary?.let { "Uji terakhir: $it" }
+            )
             val quickOk = engine.canQuickRecalibrate
             runOnUiThread {
                 tvStatus.text = status
@@ -356,28 +404,68 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         }
     }
 
+    /** Mulai/hentikan/lanjutkan mode uji. Dipanggil di thread hasil setiap frame. */
+    private fun updateTest(tMs: Long, r: DrowsinessEngine.Result) {
+        when (testRequest.getAndSet(TEST_NONE)) {
+            TEST_START -> if (r.phase == DrowsinessEngine.Phase.RUNNING && test == null) {
+                logger.event(tMs, "TEST_START")
+                test = TestRunner(TestScript.build(seed = tMs, reps = TEST_REPS)) { voice.say(it) }.also { it.start(tMs) }
+            } else if (test == null) {
+                runOnUiThread {
+                    toast("Mode uji hanya bisa dimulai setelah kalibrasi selesai.")
+                    testUi = false
+                    btnTest.text = getString(R.string.btn_test)
+                }
+            }
+            TEST_STOP -> test?.let { finishTest(tMs, "dihentikan") }
+        }
+        val t = test ?: return
+        if (r.phase != DrowsinessEngine.Phase.RUNNING) { finishTest(tMs, "dihentikan karena kalibrasi"); return }
+        if (!t.update(tMs, r.alarmEye, r.alarmNod)) finishTest(tMs, "selesai")
+    }
+
+    private fun finishTest(tMs: Long, how: String) {
+        val t = test ?: return
+        test = null
+        logger.event(tMs, "TEST_END")
+        val labels = t.labels(logger.firstTMs)
+        val s = t.summary()
+        val text = s.text()
+        val err = if (labels.isEmpty()) null else logger.writeLabels(labels, "uji $how: $text")
+        lastTestSummary = text
+        Log.i(TAG, "Uji $how: $text (${labels.size} label -> labels_${logger.baseName}.txt)")
+        if (how != "selesai") voice.stop()
+        runOnUiThread {
+            testUi = false
+            btnTest.text = getString(R.string.btn_test)
+            toast("Uji $how. $text" + (err?.let { " (label gagal disimpan: $it)" } ?: ""))
+        }
+    }
+
     override fun onError(message: String) {
         runOnUiThread { toast(message) }
     }
 
-    private fun overlayInfo(lm: FloatArray?, r: DrowsinessEngine.Result) = OverlayView.Info(
+    private fun overlayInfo(
+        lm: FloatArray?, r: DrowsinessEngine.Result, iRoi: Double, gamma: Double, eyeDisp: Double?, pitchDisp: Double?
+    ) = OverlayView.Info(
         landmarks = lm,
         headAxes = r.headAxes,
-        eyeScore = r.eyeScore,
+        eyeScore = eyeDisp,
         eyeEnter = engine.eye.enterThr,
         eyeExit = engine.eye.exitThr,
         eyeEnabled = r.eyeEnabled,
         closedFraction = r.closedFraction,
         voteRatio = engine.cfg.closeVoteRatio,
-        deltaPitch = r.deltaPitch,
+        deltaPitch = pitchDisp,
         nodEnter = engine.nod.effectiveEnterDeg,
         nodMs = r.nodMs,
         nodNeedMs = engine.cfg.nodDurationMs,
-        iRoi = lastIRoi,
-        gamma = lastGamma,
+        iRoi = iRoi,
+        gamma = gamma,
         alarmEye = r.alarmEye,
         alarmNod = r.alarmNod,
-        eyeNote = r.eyeNote
+        eyeNote = if (eyeDisp == null) r.eyeNote else null
     )
 
     private fun roiOf(lm: FloatArray): FloatArray {
@@ -407,6 +495,7 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
     override fun onResume() {
         super.onResume()
         paused = false
+        motion.start()
     }
 
     /**
@@ -417,6 +506,9 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         super.onPause()
         paused = true
         alarm.set(false)
+        motion.stop()
+        if (test != null) testRequest.set(TEST_STOP) // diproses di frame pertama setelah kembali
+        voice.stop()
         logger.flush()
     }
 
@@ -426,6 +518,7 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         setupExecutor.execute { helper.close() }
         setupExecutor.shutdown()
         alarm.release()
+        voice.release()
         logger.close()
     }
 
@@ -438,6 +531,14 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         private const val RECAL_FULL = 1
         private const val RECAL_QUICK = 2
         private const val RECAL_CANCEL = 3
+
+        private const val TEST_NONE = 0
+        private const val TEST_START = 1
+        private const val TEST_STOP = 2
+        /** Jumlah putaran mode uji (tiap putaran: 1 pejam, 1 menunduk, 1 lirik). 4 putaran ±2,7 menit. */
+        private const val TEST_REPS = 4
+        /** Lama batang di layar menahan nilai terakhir saat data hilang sesaat (tampilan saja). */
+        private const val DISPLAY_HOLD_MS = 500L
 
         /** Lama hitung mundur sebelum kalibrasi. Naikkan ke 5000 bila pada uji nyata terasa terburu-buru. */
         private const val COUNTDOWN_MS = 3000L
@@ -454,7 +555,7 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
 
         // ---- Eksperimen & log ----
         /** Ubah setiap kali ponsel dipindah (mis. "depan", "stang_tengah", "stang_kiri"). Masuk ke nama file log. */
-        private const val POSITION_TAG = "stang_tengah"
+        private const val POSITION_TAG = "test_update_terbaru_tombol_uji_dan_lain_lain_no_helm_cahaya_low-light"
         private const val ENABLE_CSV_LOG = true
         private const val ENABLE_LANDMARK_LOG = true
     }
