@@ -5,6 +5,9 @@
     <string name="intro_title">Tekan tombol berikut untuk memulai kalibrasi penuh. Setelah menekannya, tetap lihat ke arah jalan dengan mata terbuka.</string>
     <string name="intro_hint">Pastikan motor berhenti dan wajah terlihat di kamera. Saat terdengar bunyi, pejamkan mata sampai bunyi berikutnya.</string>
     <string name="btn_start">Mulai kalibrasi</string>
+    <string name="session_title">Sesi pengujian (masuk ke nama file log)</string>
+    <string name="hint_participant">ID partisipan, mis. P1</string>
+    <string name="hint_note">Catatan (opsional), mis. toleh-lurus</string>
 
     <!-- Hitung mundur -->
     <string name="countdown_hint">Bersiap. Tatap lurus ke jalan.</string>

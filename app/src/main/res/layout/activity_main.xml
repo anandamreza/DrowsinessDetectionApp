@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Layar bertahap (lihat UiMode di MainActivity).
-  - introPanel     : layar awal (pratinjau kamera digelapkan + teks + tombol "Mulai kalibrasi"). Tidak ada info lain.
+  - introPanel     : layar awal (pratinjau kamera digelapkan + teks + isian sesi + tombol "Mulai kalibrasi").
+                     Isian sesi (ID partisipan, kondisi, catatan, LightGate) menentukan nama file log.
   - countdownPanel : hitung mundur 3-2-1 + tombol Batal, di BAWAH supaya wajah di pratinjau tetap terlihat.
   - tvStatus       : instruksi kalibrasi, lalu status Aman / BAHAYA setelah kalibrasi selesai.
   - bottomPanel    : rincian angka + 5 tombol (Kalibrasi, Kalib. cepat, Visual, Rincian, Uji); setelah kalibrasi.
@@ -143,13 +144,18 @@
         android:layout_height="match_parent"
         android:background="#B3000000"
         android:clickable="true"
-        android:focusable="true">
+        android:focusable="true"
+        android:focusableInTouchMode="true">
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:fillViewport="true">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_gravity="center"
-            android:gravity="center_horizontal"
+            android:gravity="center"
             android:orientation="vertical"
             android:padding="24dp">
 
@@ -170,6 +176,73 @@
                 android:text="@string/intro_hint"
                 android:textColor="#DDDDDD"
                 android:textSize="13sp" />
+
+            <!-- Isian sesi pengujian: masuk ke nama file log dan menentukan LightGate. -->
+            <LinearLayout
+                android:id="@+id/sessionPanel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:background="#33FFFFFF"
+                android:orientation="vertical"
+                android:padding="12dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/session_title"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <EditText
+                    android:id="@+id/etParticipant"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:backgroundTint="#FFFFFF"
+                    android:hint="@string/hint_participant"
+                    android:importantForAutofill="no"
+                    android:inputType="text"
+                    android:maxLength="20"
+                    android:singleLine="true"
+                    android:textColor="#FFFFFF"
+                    android:textColorHint="#99FFFFFF"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/btnCondition"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:minHeight="40dp"
+                    android:textAllCaps="false"
+                    android:textSize="13sp" />
+
+                <EditText
+                    android:id="@+id/etNote"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:backgroundTint="#FFFFFF"
+                    android:hint="@string/hint_note"
+                    android:importantForAutofill="no"
+                    android:inputType="text"
+                    android:maxLength="40"
+                    android:singleLine="true"
+                    android:textColor="#FFFFFF"
+                    android:textColorHint="#99FFFFFF"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/btnLightGate"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:minHeight="40dp"
+                    android:textAllCaps="false"
+                    android:textSize="13sp" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/tvIntroNote"
@@ -194,6 +267,7 @@
                 android:textAllCaps="false"
                 android:textSize="18sp" />
         </LinearLayout>
+        </ScrollView>
     </FrameLayout>
 
     <!-- Hitung mundur: di bawah layar supaya wajah di pratinjau tidak tertutup. -->
