@@ -46,8 +46,17 @@ object FaceIdx {
     val UPPER = intArrayOf(33, 263)
     val LOWER = intArrayOf(61, 291)
 
-    /** Semua indeks yang dipakai, untuk menyimpan subset kecil per frame (hemat memori saat kalibrasi). */
-    val USED: IntArray = (RIGID + RIGHT_EYE + LEFT_EYE + UPPER + LOWER).distinct().sorted().toIntArray()
+    /**
+     * Iris MediaPipe (468–472 satu mata, 473–477 mata lainnya; titik pertama = pusat iris). TIDAK dipakai deteksi;
+     * hanya dicatat ke lm_*.csv agar arah pandang (melirik vs memejam) bisa dianalisis dari rekaman.
+     */
+    val IRIS = IntArray(10) { 468 + it }
+
+    /** Indeks yang WAJIB ada agar rekaman bisa diputar ulang (rekaman lama tanpa iris tetap terbaca). */
+    val REQUIRED: IntArray = (RIGID + RIGHT_EYE + LEFT_EYE + UPPER + LOWER).distinct().sorted().toIntArray()
+
+    /** Semua indeks yang disimpan per frame (hemat memori saat kalibrasi). */
+    val USED: IntArray = (REQUIRED + IRIS).distinct().sorted().toIntArray()
 
     /** Peta indeks MediaPipe (0..477) -> slot di array kompak; -1 bila tidak dipakai. */
     val SLOT: IntArray = IntArray(478) { -1 }.also { s -> USED.forEachIndexed { k, idx -> s[idx] = k } }
@@ -70,6 +79,10 @@ class FacePoints(val data: DoubleArray) {
         fun fromNormalized(lm: FloatArray, w: Int, h: Int): FacePoints {
             val d = DoubleArray(3 * FaceIdx.USED.size)
             for ((k, idx) in FaceIdx.USED.withIndex()) {
+                if (3 * idx + 2 >= lm.size) { // model tanpa iris (468 titik): slot iris diisi NaN
+                    d[3 * k] = Double.NaN; d[3 * k + 1] = Double.NaN; d[3 * k + 2] = Double.NaN
+                    continue
+                }
                 d[3 * k] = lm[3 * idx].toDouble() * w
                 d[3 * k + 1] = lm[3 * idx + 1].toDouble() * h
                 d[3 * k + 2] = lm[3 * idx + 2].toDouble() * w

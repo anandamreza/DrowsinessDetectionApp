@@ -64,8 +64,16 @@ object ReplayMain {
     }
 }
 
-/** frames = (tMs, landmark/null); events = (indeks frame berikutnya, NAMA tombol). */
-class LandmarkLog(val frames: List<Pair<Long, FacePoints?>>, val events: List<Pair<Int, String>>, val skipped: Int = 0)
+/**
+ * frames = (tMs, landmark/null); events = (indeks frame berikutnya, NAMA tombol: START_FULL/START_QUICK/CANCEL);
+ * notes = baris #EV lain (mis. "CALIB,enter=...") dengan indeks frame yang sama.
+ */
+class LandmarkLog(
+    val frames: List<Pair<Long, FacePoints?>>, val events: List<Pair<Int, String>>, val skipped: Int = 0,
+    val notes: List<Pair<Int, String>> = emptyList()
+)
+
+private val BUTTONS = setOf("START_FULL", "START_QUICK", "CANCEL")
 
 fun readLandmarks(f: File): List<Pair<Long, FacePoints?>> = readLandmarkLog(f).frames
 
@@ -78,20 +86,33 @@ fun readLandmarkLog(f: File): LandmarkLog {
     val header = lines.first()
     require(header.startsWith("#USED=")) { "Bukan file lm_*.csv" }
     val used = header.removePrefix("#USED=").trim().split(' ').map { it.toInt() }
-    require(used == FaceIdx.USED.toList()) { "Daftar indeks landmark berbeda dengan versi aplikasi ini" }
+    // Rekaman boleh berisi indeks lebih banyak/sedikit dari versi aplikasi ini (mis. rekaman lama tanpa iris),
+    // asal semua indeks wajib ada. Nilai dipetakan per indeks; slot yang tidak ada di rekaman diisi NaN.
+    val missing = FaceIdx.REQUIRED.filter { it !in used }
+    require(missing.isEmpty()) { "Rekaman tidak memuat landmark wajib: $missing" }
+    val colOf = IntArray(FaceIdx.USED.size) { k -> used.indexOf(FaceIdx.USED[k]) }
     val frames = ArrayList<Pair<Long, FacePoints?>>()
     val events = ArrayList<Pair<Int, String>>()
+    val notes = ArrayList<Pair<Int, String>>()
     val nValues = 3 * used.size
     var skipped = 0
     for (line in lines.drop(1)) {
         if (line.isBlank()) continue
-        if (line.startsWith("#EV,")) { events.add(frames.size to line.split(',')[2].trim()); continue }
+        if (line.startsWith("#EV,")) {
+            val p = line.split(',', limit = 3)
+            val name = p.getOrNull(2)?.trim() ?: ""
+            if (name in BUTTONS) events.add(frames.size to name) else notes.add(frames.size to name)
+            continue
+        }
         if (line.startsWith("#")) continue
         val p = line.split(',')
         val t = p[0].toLongOrNull()
         val ok = t != null && ((p.size == 2 && p[1] == "0") || (p.size == 2 + nValues && p[1] == "1"))
         if (!ok) { skipped++; continue }
-        frames.add(if (p[1] == "0") t!! to null else t!! to FacePoints(DoubleArray(nValues) { p[it + 2].toDouble() }))
+        frames.add(if (p[1] == "0") t!! to null else t!! to FacePoints(DoubleArray(3 * FaceIdx.USED.size) { i ->
+            val c = colOf[i / 3]
+            if (c < 0) Double.NaN else p[2 + 3 * c + i % 3].toDouble()
+        }))
     }
-    return LandmarkLog(frames, events, skipped)
+    return LandmarkLog(frames, events, skipped, notes)
 }

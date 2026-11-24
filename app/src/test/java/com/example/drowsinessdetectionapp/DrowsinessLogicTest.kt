@@ -1,6 +1,7 @@
 package com.example.drowsinessdetectionapp
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Random
@@ -610,9 +611,105 @@ class DrowsinessLogicTest {
         val lab = java.io.File(dir, "labels_${logger.baseName}.txt")
         assertEquals(listOf(EventLabel(1_000, 4_000, "EYE")).map { it.toLine() }, readLabels(lab).map { it.toLine() })
         val csv = java.io.File(dir, "log_${logger.baseName}.csv").readLines()
-        assertTrue(csv[0].endsWith(",gyroDps,accMs2,uji"))
-        assertTrue(csv[1].endsWith(",12.0,0.50,EYE"))
+        assertTrue(csv[0].endsWith(",gyroDps,accMs2,uji,eyeBlinkLeft,eyeBlinkRight,eyeLookDownLeft,eyeLookDownRight,phonePitch,phoneRoll"))
+        assertTrue(csv[1].endsWith(",12.0,0.50,EYE,,,,,,"))   // blendshape & kemiringan kosong bila tidak ada
         assertEquals(csv[0].split(',').size, csv[1].split(',').size)
         dir.deleteRecursively()
+    }
+
+    // ===================== Perubahan 23 November =====================
+
+    @Test
+    fun extendedScheduleAddsPhoneAndMirrorAndStandardIsUnchanged() {
+        val std = TestScript.build(seed = 7, reps = 4)
+        val std2 = TestScript.build(seed = 7, reps = 4, extended = false)
+        assertEquals(std.map { it.kind to it.startMs }, std2.map { it.kind to it.startMs }) // standar tidak berubah
+        assertEquals(0, std.count { it.kind == TestKind.PHONE || it.kind == TestKind.MIRROR })
+        val ext = TestScript.build(seed = 7, reps = 4, extended = true)
+        for (k in listOf(TestKind.EYE, TestKind.NOD, TestKind.GLANCE, TestKind.PHONE, TestKind.MIRROR))
+            assertEquals(4, ext.count { it.kind == k })
+        assertTrue("durasi ${ext.last().endMs} ms", ext.last().endMs in 220_000L..300_000L)
+        for (i in 1 until ext.size) assertTrue(ext[i].kind == TestKind.NORMAL || ext[i - 1].kind == TestKind.NORMAL)
+    }
+
+    @Test
+    fun negativeSubtypesRoundTripAndAreReportedSeparately() {
+        val labels = listOf(
+            EventLabel(1_000, 4_000, "EYE"), EventLabel(10_000, 11_500, "NEG"),
+            EventLabel(20_000, 23_000, "NEG", "PHONE"), EventLabel(30_000, 32_000, "NEG", "MIRROR")
+        )
+        val f = java.io.File.createTempFile("labels_", ".txt")
+        f.writeText(labels.joinToString("\n") { it.toLine() })
+        assertEquals("20.000,23.000,NEG,PHONE", labels[2].toLine())
+        assertEquals(labels.map { it.kind + it.sub }, readLabels(f).map { it.kind + it.sub })
+        f.delete()
+        // alarm hanya saat PHONE
+        val samples = (0..400).map { val t = it * 100L; AlarmSample(t, t in 20_500L..22_000L, false) }
+        val e = EventEvaluator.evaluate(labels, samples)
+        assertEquals(1, e.negFalse); assertEquals(3, e.negTotal)
+        assertEquals(listOf(Triple("", 0, 1), Triple("MIRROR", 0, 1), Triple("PHONE", 1, 1)), e.negBySub)
+        assertTrue(e.text(), e.text().contains("ponsel 1/1"))
+        // tanpa subjenis: teks sama seperti versi lama
+        assertTrue(EventEvaluator.evaluate(labels.take(2), samples).text().contains("lirik memicu alarm 0/1"))
+    }
+
+    @Test
+    fun oldRecordingWithoutIrisIsStillReadableAndCalibNoteIsSeparated() {
+        val oldUsed = FaceIdx.REQUIRED
+        val f = java.io.File.createTempFile("lm_", ".csv")
+        val vals = (0 until 3 * oldUsed.size).joinToString(",") { "%.2f".format(java.util.Locale.US, it.toDouble()) }
+        f.writeText("#USED=" + oldUsed.joinToString(" ") + "\n#EV,100,START_FULL\n100,1,$vals\n#EV,166,CALIB,enter=0.600,exit=0.680\n166,0\n")
+        val rec = readLandmarkLog(f)
+        assertEquals(listOf(0 to "START_FULL"), rec.events)
+        assertEquals(listOf(1 to "CALIB,enter=0.600,exit=0.680"), rec.notes)
+        val p = rec.frames[0].second!!
+        val k = oldUsed.indexOf(FaceIdx.OUTER_RIGHT)
+        assertEquals(3.0 * k, p.x(FaceIdx.OUTER_RIGHT), 1e-9)       // dipetakan per indeks
+        assertTrue(p.x(468).isNaN())                                   // iris tidak ada di rekaman lama
+        f.delete()
+    }
+
+    @Test
+    fun motionGateIsOffByDefaultAndInvalidatesEyeVotesWhenOn() {
+        val face = SyntheticFace(); val m = SyntheticFace.Mount(0.0, 0.0, 0.0)
+        fun run(cfg: DrowsyConfig, gyro: Double): Boolean {
+            val eng = DrowsinessEngine(cfg)
+            var t = 0L; var alarm = false
+            while (t < 9000) {
+                val open = if (eng.phase == DrowsinessEngine.Phase.RUNNING && t > 6000) 0.0 else 1.0
+                val r = eng.update(t, frame(face, m, 0.0, open), gyro)
+                if (r.alarmEye) alarm = true
+                t += 66
+            }
+            return alarm
+        }
+        val base = DrowsyConfig(twoPointCalib = false)
+        assertTrue(run(base, 500.0))                                    // bawaan: getaran tidak berpengaruh
+        assertTrue(run(base.copy(motionGateDps = 600.0), 500.0))        // di bawah ambang: tetap alarm
+        assertFalse(run(base.copy(motionGateDps = 60.0), 500.0))        // di atas ambang: mata tidak dinilai
+    }
+
+    @Test
+    fun analysisStatisticsMatchReferenceValues() {
+        val (lo, hi) = AnalysisMain.wilson(16, 16)
+        assertEquals(0.806, lo, 0.001); assertEquals(1.0, hi, 1e-9)       // Wilson 95% untuk 16/16
+        val (lo2, hi2) = AnalysisMain.wilson(10, 16)
+        assertEquals(0.386, lo2, 0.001); assertEquals(0.815, hi2, 0.001)
+        assertEquals(0.25, AnalysisMain.mcnemarExact(3, 0), 1e-9)         // 2 · (1/2)^3
+        assertEquals(0.125, AnalysisMain.mcnemarExact(0, 4), 1e-9)        // 2 · (1/2)^4
+        assertEquals(1.0, AnalysisMain.mcnemarExact(2, 2), 1e-9)
+        assertEquals(1.0, AnalysisMain.mcnemarExact(0, 0), 1e-9)
+    }
+
+    @Test
+    fun calibInfoReportsThresholds() {
+        val face = SyntheticFace(); val m = SyntheticFace.Mount(0.0, 0.0, 0.0)
+        val eng = DrowsinessEngine(DrowsyConfig(twoPointCalib = false))
+        var t = 0L
+        while (eng.phase != DrowsinessEngine.Phase.RUNNING && t < 20000) { eng.update(t, frame(face, m)); t += 66 }
+        val info = eng.calibInfo()
+        assertTrue(info, info.startsWith(String.format(java.util.Locale.US, "enter=%.3f,exit=%.3f,", eng.eye.enterThr, eng.eye.exitThr)))
+        assertTrue(info, info.contains("nodEnter=20.0") && info.contains("quick=0"))
+        assertFalse(info, info.contains(" "))
     }
 }

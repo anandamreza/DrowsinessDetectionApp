@@ -51,6 +51,8 @@ import java.util.concurrent.atomic.AtomicReference
  * kondisi, atau LightGate lain), tutup lalu buka kembali aplikasi, atau ubah isian sebelum kalibrasi pertama.
  * Tombol kalibrasi dicatat ke lm_*.csv (#EV) supaya ReplayMain bisa memutar ulang dengan titik mulai yang sama.
  * Tombol "Uji" menjalankan mode uji terjadwal (TestMode.kt): aba-aba suara, label otomatis, ringkasan hasil.
+ * Jadwal uji dipilih di layar awal: standar (Tabel 3.1) atau diperluas (+lihat layar ponsel, +lihat spion kanan).
+ * Saat kalibrasi selesai, ambang hasil kalibrasi dicatat ke lm_*.csv sebagai "#EV,tMs,CALIB,...".
  * Getaran ponsel (MotionMeter) dicatat ke log untuk analisis; belum dipakai untuk keputusan alarm.
  *
  * Pipeline frame: dua bitmap kerja bergantian. FaceLandmarkerHelper melepas status sibuk begitu hasil keluar,
@@ -81,6 +83,7 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
     private lateinit var etNote: EditText
     private lateinit var btnCondition: Button
     private lateinit var btnLightGate: Button
+    private lateinit var btnSchedule: Button
     private lateinit var cameraExecutor: ExecutorService
     private lateinit var setupExecutor: ExecutorService
 
@@ -100,6 +103,9 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
     private var lightGateChoice = true
     /** LightGate untuk sesi berjalan; ditetapkan saat "Mulai kalibrasi" ditekan, dibaca thread kamera. */
     @Volatile private var lightGateOn = true
+    /** Jadwal mode uji: false = standar (Tabel 3.1), true = diperluas (+lihat ponsel, +lihat spion). */
+    private var scheduleChoice = false
+    @Volatile private var testExtended = false
     private lateinit var motion: MotionMeter
     private lateinit var voice: VoiceCue
     private val lightGate = LightGate()
@@ -164,6 +170,7 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         etNote = findViewById(R.id.etNote)
         btnCondition = findViewById(R.id.btnCondition)
         btnLightGate = findViewById(R.id.btnLightGate)
+        btnSchedule = findViewById(R.id.btnSchedule)
         loadSessionPrefs()
         cameraExecutor = Executors.newSingleThreadExecutor()
         setupExecutor = Executors.newSingleThreadExecutor()
@@ -206,6 +213,10 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
                 }
                 .setNegativeButton("Batal", null)
                 .show()
+        }
+        btnSchedule.setOnClickListener {
+            scheduleChoice = !scheduleChoice
+            updateSessionButtons()
         }
         btnLightGate.setOnClickListener {
             lightGateChoice = !lightGateChoice
@@ -256,6 +267,7 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
     private fun updateSessionButtons() {
         btnCondition.text = "Kondisi: ${CONDITION_LABELS[conditionIdx]}"
         btnLightGate.text = if (lightGateChoice) "LightGate: aktif" else "LightGate: nonaktif"
+        btnSchedule.text = if (scheduleChoice) "Jadwal uji: diperluas (+ponsel, +spion)" else "Jadwal uji: standar"
     }
 
     private fun loadSessionPrefs() {
@@ -264,6 +276,7 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         etNote.setText(p.getString(PREF_NOTE, "") ?: "")
         conditionIdx = p.getInt(PREF_COND, 0).coerceIn(0, CONDITION_CODES.size - 1)
         lightGateChoice = p.getBoolean(PREF_LG, true)
+        scheduleChoice = p.getBoolean(PREF_SCHED, false)
         updateSessionButtons()
     }
 
@@ -283,9 +296,10 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         val note = cleanPart(etNote.text.toString())
         getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(PREF_ID, id).putString(PREF_NOTE, note)
-            .putInt(PREF_COND, conditionIdx).putBoolean(PREF_LG, lightGateChoice)
+            .putInt(PREF_COND, conditionIdx).putBoolean(PREF_LG, lightGateChoice).putBoolean(PREF_SCHED, scheduleChoice)
             .apply()
         lightGateOn = lightGateChoice
+        testExtended = scheduleChoice
         val tag = listOf(id.ifEmpty { "tanpaID" }, CONDITION_CODES[conditionIdx], note, if (lightGateChoice) "LG1" else "LG0")
             .filter { it.isNotEmpty() }.joinToString("_")
         if (tag == sessionTag) return
@@ -398,7 +412,9 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
 
     // ===================== Callback MediaPipe (thread hasil, berurutan) =====================
 
-    override fun onFace(landmarks: FloatArray?, imgW: Int, imgH: Int, tMs: Long, inferenceMs: Long, frame: Bitmap?) {
+    override fun onFace(
+        landmarks: FloatArray?, imgW: Int, imgH: Int, tMs: Long, inferenceMs: Long, frame: Bitmap?, blend: FloatArray?
+    ) {
         val k = if (frame != null && frame === frameBufs[1]) 1 else 0
         val iRoi = bufIRoi[k]
         val gamma = bufGamma[k]
@@ -419,7 +435,9 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         val face = landmarks?.let { FacePoints.fromNormalized(it, imgW, imgH) }
         lastFaceRoi = landmarks?.let { roiOf(it) }
 
-        val r = engine.update(tMs, face)
+        // Getaran diambil sebelum mesin: gerbang guncangan (DrowsyConfig.motionGateDps) bawaannya mati.
+        val mot = motion.stats.take()
+        val r = engine.update(tMs, face, mot.gyroDps.takeUnless { it.isNaN() })
         phaseSeen = r.phase
         val notice = engine.consumeNotice()
         if (r.phase != lastPhase) {
@@ -429,7 +447,10 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
             if (r.phase == DrowsinessEngine.Phase.CALIBRATING ||
                 r.phase == DrowsinessEngine.Phase.CALIBRATING_CLOSED ||
                 (r.phase == DrowsinessEngine.Phase.RUNNING && !fromCountdown)) alarm.cue()
-            if (r.phase == DrowsinessEngine.Phase.RUNNING && !fromCountdown) Log.i(TAG, "Kalibrasi selesai: ${engine.calibSummary}")
+            if (r.phase == DrowsinessEngine.Phase.RUNNING && !fromCountdown) {
+                Log.i(TAG, "Kalibrasi selesai: ${engine.calibSummary}")
+                log?.event(tMs, "CALIB," + engine.calibInfo()) // ambang sesi ini, dibaca alat analisis
+            }
             if (r.phase == DrowsinessEngine.Phase.IDLE) analysisOn = false // kembali ke layar awal: MediaPipe berhenti
             lastCountdownSec = 0
             lastPhase = r.phase
@@ -468,8 +489,7 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         // alarm tetap dihitung dan dicatat di log.
         alarm.set(!paused && !testing && r.phase == DrowsinessEngine.Phase.RUNNING && r.alarm)
         val viz = vizOn
-        val mot = motion.stats.take()
-        log?.record(tMs, iRoi, gamma, face, inferenceMs, r, viz, mot, test?.current?.kind?.label ?: "")
+        log?.record(tMs, iRoi, gamma, face, inferenceMs, r, viz, mot, test?.current?.kind?.logCode ?: "", blend)
         val eyeDisp = eyeShown.update(tMs, r.eyeScore)
         val pitchDisp = pitchShown.update(tMs, r.deltaPitch)
 
@@ -485,7 +505,7 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
             val detail = StatusText.detail(
                 r, engine, iRoi, gamma, helper.usingGpu, vizOn, log?.summary() ?: "diag: log tidak aktif", mot,
                 lastTestSummary?.let { "Uji terakhir: $it" }
-            ) + "\n" + sessionLabel
+            ) + "\n" + sessionLabel + (if (helper.blendshapesOn) " · blendshape: aktif" else " · blendshape: mati")
             val quickOk = engine.canQuickRecalibrate
             runOnUiThread {
                 tvStatus.text = status
@@ -501,7 +521,8 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         when (testRequest.getAndSet(TEST_NONE)) {
             TEST_START -> if (r.phase == DrowsinessEngine.Phase.RUNNING && test == null) {
                 logger?.event(tMs, "TEST_START")
-                test = TestRunner(TestScript.build(seed = tMs, reps = TEST_REPS)) { voice.say(it) }.also { it.start(tMs) }
+                test = TestRunner(TestScript.build(seed = tMs, reps = TEST_REPS, extended = testExtended)) { voice.say(it) }
+                    .also { it.start(tMs) }
             } else if (test == null) {
                 runOnUiThread {
                     toast("Mode uji hanya bisa dimulai setelah kalibrasi selesai.")
@@ -677,6 +698,7 @@ class MainActivity : ComponentActivity(), FaceLandmarkerHelper.Listener {
         private const val PREF_NOTE = "catatan"
         private const val PREF_COND = "kondisi"
         private const val PREF_LG = "lightgate"
+        private const val PREF_SCHED = "jadwal_diperluas"
         private const val ENABLE_CSV_LOG = true
         private const val ENABLE_LANDMARK_LOG = true
     }

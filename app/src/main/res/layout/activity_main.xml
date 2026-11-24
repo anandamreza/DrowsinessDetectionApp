@@ -235,6 +235,15 @@
                     android:textSize="14sp" />
 
                 <Button
+                    android:id="@+id/btnSchedule"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:minHeight="40dp"
+                    android:textAllCaps="false"
+                    android:textSize="13sp" />
+
+                <Button
                     android:id="@+id/btnLightGate"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"

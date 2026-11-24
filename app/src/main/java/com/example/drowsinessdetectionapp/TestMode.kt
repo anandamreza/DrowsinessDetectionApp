@@ -12,28 +12,43 @@ import java.util.Random
  *  - EYE    : mata dipejam 3 s          -> alarm HARUS berbunyi (mata atau menunduk).
  *  - NOD    : kepala ditundukkan 4 s    -> alarm HARUS berbunyi.
  *  - GLANCE : lirik ke bawah 1,5 s      -> alarm TIDAK boleh berbunyi (kejadian negatif, menguji alarm palsu).
+ *  - PHONE  : lihat layar ponsel 3 s    -> negatif (jadwal diperluas saja): kepala sedikit turun + mata melirik.
+ *  - MIRROR : lihat spion kanan 2 s     -> negatif (jadwal diperluas saja): menoleh, menguji kompensasi pose.
  *  - NORMAL : jeda 8–12 s (acak)        -> alarm di sini dihitung alarm palsu.
  *
  * Label ditulis ke labels_<nama>.txt dengan format yang sama dengan yang dibaca ReplayMain:
  * "mulai_detik,akhir_detik,JENIS", detik dihitung dari frame pertama file lm_<nama>.csv.
+ * Kejadian negatif jadwal diperluas memakai kolom ke-4 sebagai subjenis: "...,NEG,PHONE" atau "...,NEG,MIRROR".
+ * Pembaca lama yang hanya membaca 3 kolom tetap menganggapnya NEG.
  */
-enum class TestKind(val label: String, val instruction: String, val cueStart: String, val cueEnd: String?) {
+enum class TestKind(
+    val label: String, val instruction: String, val cueStart: String, val cueEnd: String?,
+    /** Subjenis kejadian negatif di berkas label (kosong = tanpa kolom ke-4, format lama). */
+    val sub: String = ""
+) {
     NORMAL("NORMAL", "tatap jalan", "Tatap jalan", null),
     EYE("EYE", "PEJAMKAN MATA", "Pejamkan mata", "Buka mata"),
     NOD("NOD", "TUNDUKKAN KEPALA", "Tundukkan kepala", "Angkat kepala"),
-    GLANCE("NEG", "lirik ke bawah sebentar", "Lirik ke bawah sebentar", "Kembali tatap jalan")
+    GLANCE("NEG", "lirik ke bawah sebentar", "Lirik ke bawah sebentar", "Kembali tatap jalan"),
+    PHONE("NEG", "lihat layar ponsel", "Lihat layar ponsel", "Kembali tatap jalan", "PHONE"),
+    MIRROR("NEG", "lihat spion kanan", "Lihat spion kanan", "Kembali tatap jalan", "MIRROR");
+
+    /** Isi kolom "uji" di log_*.csv: sama dengan label, kecuali subjenis baru (NEG_PHONE, NEG_MIRROR). */
+    val logCode: String get() = if (sub.isEmpty()) label else "${label}_$sub"
 }
 
 /** Satu langkah jadwal; waktu dalam ms relatif terhadap awal uji. */
 class TestStep(val kind: TestKind, val startMs: Long, val endMs: Long)
 
-/** Label kejadian; waktu dalam ms relatif terhadap frame pertama rekaman. kind = EYE, NOD, atau NEG. */
-class EventLabel(val startMs: Long, val endMs: Long, val kind: String)
+/** Label kejadian; waktu dalam ms relatif terhadap frame pertama rekaman. kind = EYE, NOD, atau NEG; sub = subjenis NEG. */
+class EventLabel(val startMs: Long, val endMs: Long, val kind: String, val sub: String = "")
 
 object TestScript {
     const val EYE_MS = 3000L
     const val NOD_MS = 4000L
     const val GLANCE_MS = 1500L
+    const val PHONE_MS = 3000L
+    const val MIRROR_MS = 2000L
     const val WARMUP_MS = 8000L
     const val COOLDOWN_MS = 6000L
     const val GAP_MIN_MS = 8000L
@@ -43,8 +58,10 @@ object TestScript {
      * Jadwal: pemanasan normal, lalu [reps] putaran berisi EYE, NOD, dan GLANCE dalam urutan acak, masing-masing
      * dipisah jeda normal acak 8–12 s (supaya subjek tidak bisa menebak kapan aba-aba datang). [seed] menentukan acakan.
      * Dengan reps = 4: ±2,7 menit.
+     * [extended] = jadwal diperluas: tiap putaran ditambah PHONE dan MIRROR (reps = 4: ±4,3 menit). Jadwal standar
+     * (extended = false) identik dengan versi sebelumnya untuk seed yang sama.
      */
-    fun build(seed: Long, reps: Int = 4): List<TestStep> {
+    fun build(seed: Long, reps: Int = 4, extended: Boolean = false): List<TestStep> {
         val rnd = Random(seed)
         val steps = ArrayList<TestStep>()
         var t = 0L
@@ -52,9 +69,14 @@ object TestScript {
         add(TestKind.NORMAL, WARMUP_MS)
         repeat(reps) {
             val order = mutableListOf(TestKind.EYE, TestKind.NOD, TestKind.GLANCE)
+            if (extended) { order.add(TestKind.PHONE); order.add(TestKind.MIRROR) }
             java.util.Collections.shuffle(order, rnd)
             for (k in order) {
-                add(k, when (k) { TestKind.EYE -> EYE_MS; TestKind.NOD -> NOD_MS; else -> GLANCE_MS })
+                add(k, when (k) {
+                    TestKind.EYE -> EYE_MS; TestKind.NOD -> NOD_MS
+                    TestKind.PHONE -> PHONE_MS; TestKind.MIRROR -> MIRROR_MS
+                    else -> GLANCE_MS
+                })
                 add(TestKind.NORMAL, GAP_MIN_MS + (rnd.nextDouble() * (GAP_MAX_MS - GAP_MIN_MS)).toLong())
             }
         }
@@ -74,12 +96,23 @@ class EvalSummary(
     val nodHit: Int, val nodTotal: Int,
     val negFalse: Int, val negTotal: Int,
     val falseAlarmMs: Long, val durationMs: Long,
-    val eyeLatencyMs: List<Long>, val nodLatencyMs: List<Long>
+    val eyeLatencyMs: List<Long>, val nodLatencyMs: List<Long>,
+    /** Rincian kejadian negatif per subjenis (subjenis, memicu alarm, total); kosong bila semua tanpa subjenis. */
+    val negBySub: List<Triple<String, Int, Int>> = emptyList()
 ) {
     val falseAlarmSecPerMin: Double get() = if (durationMs <= 0) 0.0 else falseAlarmMs / 1000.0 / (durationMs / 60000.0)
 
     fun text(): String {
         fun lat(v: List<Long>) = if (v.isEmpty()) "-" else String.format(Locale.US, "%.1f s", v.sorted()[v.size / 2] / 1000.0)
+        if (negBySub.isNotEmpty()) {
+            val parts = negBySub.joinToString(" · ") { (s, k, n) -> "${subName(s)} $k/$n" }
+            return String.format(
+                Locale.US,
+                "mata %d/%d (tunda %s) · menunduk %d/%d (tunda %s) · negatif memicu alarm %d/%d (%s) · alarm palsu %.1f s/menit",
+                eyeHit, eyeTotal, lat(eyeLatencyMs), nodHit, nodTotal, lat(nodLatencyMs), negFalse, negTotal, parts,
+                falseAlarmSecPerMin
+            )
+        }
         return String.format(
             Locale.US,
             "mata %d/%d (tunda %s) · menunduk %d/%d (tunda %s) · lirik memicu alarm %d/%d · alarm palsu %.1f s/menit",
@@ -114,10 +147,12 @@ object EventEvaluator {
             }
         }
         val dur = if (samples.size < 2) 0L else samples.last().tRelMs - samples.first().tRelMs
+        val bySub = if (neg.all { it.sub.isEmpty() }) emptyList() else
+            neg.groupBy { it.sub }.toSortedMap().map { (s, v) -> Triple(s, v.count { firstAlarm(it) != null }, v.size) }
         return EvalSummary(
             eyeLat.size, eye.size, nodLat.size, nod.size,
             neg.count { firstAlarm(it) != null }, neg.size,
-            falseMs, dur, eyeLat, nodLat
+            falseMs, dur, eyeLat, nodLat, bySub
         )
     }
 }
@@ -168,7 +203,7 @@ class TestRunner(private val steps: List<TestStep>, private val cue: (String) ->
         if (startMs < 0) return emptyList()
         val done = steps.take(idx.coerceAtLeast(0))
         return done.filter { it.kind != TestKind.NORMAL }
-            .map { EventLabel(startMs + it.startMs - zeroMs, startMs + it.endMs - zeroMs, it.kind.label) }
+            .map { EventLabel(startMs + it.startMs - zeroMs, startMs + it.endMs - zeroMs, it.kind.label, it.kind.sub) }
     }
 
     /** Penilaian uji dari alarm yang terekam selama uji (label relatif awal uji). */
@@ -176,7 +211,11 @@ class TestRunner(private val steps: List<TestStep>, private val cue: (String) ->
 }
 
 /** Format satu baris file label: detik dengan 3 desimal. */
-fun EventLabel.toLine(): String = String.format(Locale.US, "%.3f,%.3f,%s", startMs / 1000.0, endMs / 1000.0, kind)
+fun EventLabel.toLine(): String = String.format(Locale.US, "%.3f,%.3f,%s", startMs / 1000.0, endMs / 1000.0, kind) +
+    (if (sub.isEmpty()) "" else ",$sub")
+
+/** Nama subjenis kejadian negatif untuk teks ringkasan. */
+fun subName(sub: String): String = when (sub) { "" -> "lirik"; "PHONE" -> "ponsel"; "MIRROR" -> "spion"; else -> sub.lowercase() }
 
 /** Baca labels_*.txt: "mulai_detik,akhir_detik,JENIS" per baris; baris diawali # diabaikan. */
 fun readLabels(f: File): List<EventLabel> = f.readLines()
@@ -184,5 +223,6 @@ fun readLabels(f: File): List<EventLabel> = f.readLines()
     .filter { it.isNotEmpty() && !it.startsWith("#") }
     .map { line ->
         val p = line.split(',').map { it.trim() }
-        EventLabel((p[0].toDouble() * 1000).toLong(), (p[1].toDouble() * 1000).toLong(), p[2].uppercase())
+        EventLabel((p[0].toDouble() * 1000).toLong(), (p[1].toDouble() * 1000).toLong(), p[2].uppercase(),
+            p.getOrNull(3)?.uppercase() ?: "")
     }

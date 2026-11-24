@@ -20,7 +20,8 @@ class DiagnosticsLogger(dir: File?, tag: String, enableCsv: Boolean, enableLandm
         private const val WIN = 60
         private const val HEADER =
             "tMs,phase,iRoi,gamma,face,inferMs,pitch,yaw,roll,dPitch,viewAz,viewEl,fitErr," +
-                "earR,earL,eyeScore,eyeState,closedFrac,nodMs,alarmNod,alarmEye,viz,gyroDps,accMs2,uji"
+                "earR,earL,eyeScore,eyeState,closedFrac,nodMs,alarmNod,alarmEye,viz,gyroDps,accMs2,uji," +
+                "eyeBlinkLeft,eyeBlinkRight,eyeLookDownLeft,eyeLookDownRight,phonePitch,phoneRoll"
     }
 
     private val dir: File? = dir
@@ -64,8 +65,10 @@ class DiagnosticsLogger(dir: File?, tag: String, enableCsv: Boolean, enableLandm
         viz: Boolean = false,
         /** Intensitas getaran ponsel sejak frame sebelumnya (null bila sensor tidak dipakai). */
         motion: MotionSample? = null,
-        /** Langkah mode uji yang sedang berjalan (NORMAL/EYE/NOD/NEG), kosong bila tidak sedang uji. */
-        testStep: String = ""
+        /** Langkah mode uji yang sedang berjalan (NORMAL/EYE/NOD/NEG/NEG_PHONE/NEG_MIRROR), kosong bila tidak uji. */
+        testStep: String = "",
+        /** Blendshape MediaPipe [eyeBlinkLeft, eyeBlinkRight, eyeLookDownLeft, eyeLookDownRight]; null bila mati. */
+        blend: FloatArray? = null
     ) {
         if (firstTMs < 0) firstTMs = tMs
         ringT[idx] = tMs
@@ -103,6 +106,8 @@ class DiagnosticsLogger(dir: File?, tag: String, enableCsv: Boolean, enableLandm
                 sb.append(',').append(if (viz) 1 else 0)
                 sb.append(',').append(num(motion?.gyroDps, 1)).append(',').append(num(motion?.accMs2, 2))
                 sb.append(',').append(testStep)
+                for (i in 0 until 4) sb.append(',').append(num(blend?.getOrNull(i)?.toDouble(), 3))
+                sb.append(',').append(num(motion?.pitchDeg, 1)).append(',').append(num(motion?.rollDeg, 1))
                 w.write(sb.toString()); w.newLine()
             } catch (e: Exception) { lastError = e.message; csv = null }
         }
@@ -112,6 +117,7 @@ class DiagnosticsLogger(dir: File?, tag: String, enableCsv: Boolean, enableLandm
     /**
      * Catat masukan pengguna (tombol) ke lm_*.csv sebagai baris "#EV,tMs,NAMA" SEBELUM frame dengan tMs yang sama,
      * supaya ReplayMain bisa menekan "tombol" yang sama pada frame yang sama. NAMA: START_FULL, START_QUICK, CANCEL.
+     * Selain tombol, "CALIB,<kunci=nilai,...>" mencatat ambang hasil kalibrasi (lihat DrowsinessEngine.calibInfo).
      */
     fun event(tMs: Long, name: String) {
         lm?.let { w ->

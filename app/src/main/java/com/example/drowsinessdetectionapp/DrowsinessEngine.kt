@@ -102,6 +102,12 @@ data class DrowsyConfig(
     val ratioSaneMin: Double = 0.0,
     val ratioSaneMax: Double = 1.0,
     val viewGate: ViewGate = ViewGate(),
+    /**
+     * Gerbang guncangan (ablasi, saran dospem P1): frame dengan RMS giroskop di atas nilai ini (°/s) tidak ikut
+     * voting mata (dianggap tidak valid). Bawaan tak hingga = MATI, sehingga perilaku aplikasi tidak berubah.
+     * Dipakai alat analisis (AnalysisMain) untuk menguji apakah gerbang ini menurunkan alarm palsu.
+     */
+    val motionGateDps: Double = Double.POSITIVE_INFINITY,
 
     // ---- Koefisien formulasi dynamic threshold paper pembanding (EAR mutlak per derajat) ----
     val dynAlphaYaw: Double = 0.00032,
@@ -677,7 +683,11 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
      * @param tMs  timestamp frame (ms), monoton.
      * @param face subset landmark frame ini, null bila wajah tidak terdeteksi.
      */
-    fun update(tMs: Long, face: FacePoints?): Result {
+    /**
+     * @param motionDps RMS giroskop ponsel (°/s) pada selang frame ini; null bila tidak ada. Hanya dipakai bila
+     *                  [DrowsyConfig.motionGateDps] diaktifkan (bawaan mati).
+     */
+    fun update(tMs: Long, face: FacePoints?, motionDps: Double? = null): Result {
         if (face != null) lastFaceMs = tMs
 
         if (phase == Phase.WAITING_FACE && face != null && !cfg.manualStart) {
@@ -741,7 +751,8 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
                 ang = angles(state)
                 ratios = eyeRatios(state)
                 nod.onPose(tMs, ang[0])
-                eye.update(tMs, ratios[0], ratios[1], thrOffset(state))
+                val shaky = motionDps != null && motionDps > cfg.motionGateDps
+                if (shaky) eye.update(tMs, null, null) else eye.update(tMs, ratios[0], ratios[1], thrOffset(state))
             } else {
                 nod.onNoPose(tMs)
                 eye.update(tMs, null, null)
@@ -784,6 +795,18 @@ class DrowsinessEngine(val cfg: DrowsyConfig = DrowsyConfig()) {
             faceSeen = face != null
         )
     }
+
+    /**
+     * Hasil kalibrasi yang berlaku, satu baris "kunci=nilai" dipisah koma. Dicatat ke lm_*.csv sebagai
+     * "#EV,tMs,CALIB,..." saat deteksi mulai, supaya ambang tiap sesi dapat dibaca tanpa memutar ulang.
+     */
+    fun calibInfo(): String = String.format(
+        Locale.US,
+        "enter=%.3f,exit=%.3f,c=%.3f,sigmaRel=%.3f,openR=%.4f,openL=%.4f,nodEnter=%.1f,nodExit=%.1f,quick=%d,cam=%s",
+        eye.enterThr, eye.exitThr, eye.closedRatio, eye.sigmaRel, eye.rOpenRight, eye.rOpenLeft,
+        nod.effectiveEnterDeg, nod.effectiveExitDeg, if (countdownQuick) 1 else 0,
+        calibSummary.substringAfter("posisi kamera ", "").substringBefore(" |").replace(",", ";").replace(" ", "").replace("°", "")
+    )
 
     private fun tryFinishCalibration(elapsed: Long) {
         if (calibFrames.size < cfg.minPitchSamples) {

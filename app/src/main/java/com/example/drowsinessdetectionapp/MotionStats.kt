@@ -1,5 +1,6 @@
 package com.example.drowsinessdetectionapp
 
+import kotlin.math.atan2
 import kotlin.math.sqrt
 
 /** Intensitas gerakan ponsel dalam satu selang frame. NaN bila sensornya tidak ada atau belum ada sampel. */
@@ -7,7 +8,13 @@ class MotionSample(
     /** RMS kecepatan putar ponsel (giroskop), derajat/detik. */
     val gyroDps: Double,
     /** RMS percepatan setelah gravitasi dibuang (akselerometer), m/s². */
-    val accMs2: Double
+    val accMs2: Double,
+    /**
+     * Kemiringan ponsel dari arah gravitasi (derajat): pitch = condong ke depan/belakang (0 = tegak, 90 = layar
+     * menghadap atas), roll = condong ke kiri/kanan. Dipakai memisahkan holder yang bergeser dari gerak kepala.
+     */
+    val pitchDeg: Double = Double.NaN,
+    val rollDeg: Double = Double.NaN
 )
 
 /**
@@ -54,7 +61,9 @@ class MotionStats(private val gravityAlpha: Double = 0.01) {
     fun take(): MotionSample {
         val s = MotionSample(
             if (gN > 0) sqrt(gSum / gN) else Double.NaN,
-            if (aN > 0) sqrt(aSum / aN) else Double.NaN
+            if (aN > 0) sqrt(aSum / aN) else Double.NaN,
+            if (gravInit) Math.toDegrees(atan2(grav[2], grav[1])) else Double.NaN,
+            if (gravInit) Math.toDegrees(atan2(grav[0], grav[1])) else Double.NaN
         )
         gSum = 0.0; gN = 0; aSum = 0.0; aN = 0
         return s
