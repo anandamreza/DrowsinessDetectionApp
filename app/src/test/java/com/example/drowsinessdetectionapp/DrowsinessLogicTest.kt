@@ -152,7 +152,7 @@ class DrowsinessLogicTest {
         assertTrue("kalibrasi cepat tidak boleh meminta mata terpejam", !sawClosedStep)
         assertEquals(DrowsinessEngine.Phase.RUNNING, eng.phase)
         assertEquals(c, eng.eye.closedRatio, 1e-12)
-        assertEquals((1.0 + c) / 2, eng.eye.enterThr, 1e-9)
+        assertEquals((c + 0.4 * (1.0 - c)).coerceIn(0.55, 0.92), eng.eye.enterThr, 1e-9)
 
         // Pada posisi baru: lurus = aman, menunduk 30° selama 3 s = alarm
         var nodHit = false

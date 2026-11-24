@@ -15,7 +15,7 @@ import kotlin.math.floor
  * Kalibrasi (dilakukan saat motor masih DIAM, sebelum berangkat):
  *  1. Mata TERBUKA ±4 s, menatap lurus ke jalan -> pose netral (NeutralModel; semua sudut kepala diukur relatif
  *     terhadapnya, apa pun posisi ponsel), baseline EAR terbuka per mata (P70, kebal kedipan), derau pitch & EAR.
- *  2. (opsional, default aktif) Mata TERTUTUP ±2,5 s -> rasio EAR tertutup/terbuka; ambang = titik tengah buka/tutup.
+ *  2. (opsional, default aktif) Mata TERTUTUP ±2,5 s -> rasio EAR tertutup/terbuka c; ambang masuk = c + 0,4(1 − c).
  *     Rasio ini berbeda antar orang (ada yang kelopaknya menutup penuh, ada yang tersisa ±40–65%), jadi langkah ini
  *     menaikkan recall. Bila gagal (beda buka-tutup terlalu kecil), sistem kembali ke ambang tetap closeEnter.
  *
@@ -348,7 +348,7 @@ class EyeClosureDetector(private val cfg: DrowsyConfig) {
     }
 
     /**
-     * Langkah 2 kalibrasi: right/left = sampel EAR mata kanan/kiri saat ditutup. Ambang menjadi titik tengah buka-tutup.
+     * Langkah 2 kalibrasi: right/left = sampel EAR mata kanan/kiri saat ditutup. Ambang masuk menjadi c + 0,4(1 − c).
      * @return true bila level tertutup dipakai.
      */
     fun calibrateClosed(right: List<Double>, left: List<Double>): Boolean {
@@ -363,12 +363,14 @@ class EyeClosureDetector(private val cfg: DrowsyConfig) {
     }
 
     /**
-     * Pasang ambang dari rasio tertutup/terbuka c: ambang masuk = titik tengah (1 + c) / 2.
+     * Pasang ambang dari rasio tertutup/terbuka c: ambang masuk = c + 0,4(1 − c), yaitu 40% dari level tertutup ke
+     * level terbuka (sebelum 25 Nov: titik tengah (1 + c)/2). Posisi 0,4 dari uji pendahuluan 24 Nov: margin ke
+     * sebaran mata terbuka lebih lebar tanpa kehilangan deteksi mata tertutup.
      * Dipakai langkah 2 kalibrasi lengkap, dan oleh kalibrasi cepat (c dari kalibrasi lengkap sebelumnya).
      */
     fun applyClosedRatio(c: Double) {
         closedRatio = c
-        enterThr = ((1.0 + c) / 2).coerceIn(cfg.closeEnterFloor, 0.92)
+        enterThr = (c + 0.4 * (1.0 - c)).coerceIn(cfg.closeEnterFloor, 0.92)
         exitThr = minOf(0.97, enterThr + 0.08)
         summary += String.format(Locale.US, " | tutup/buka=%.2f -> ambang %.2f/%.2f", c, enterThr, exitThr)
     }

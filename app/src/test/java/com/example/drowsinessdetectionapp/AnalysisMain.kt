@@ -33,7 +33,7 @@ object AnalysisMain {
                   val thrHook: ((EyeClosureDetector) -> Unit)? = null)
 
     // ---- Studi ambang 24 Nov (kandidat perbaikan dan pembanding ambang tetap) ----
-    /** Posisi ambang masuk antara level tertutup c (0) dan terbuka (1); aplikasi memakai 0,5 (Pers. 3.7). */
+    /** Posisi ambang masuk antara level tertutup c (0) dan terbuka (1). Sejak 25 Nov aplikasi memakai 0,4 (K1). */
     const val K1_ALPHA = 0.4
     /** Batas atas ambang masuk; setara c = 0,35. Kalibrasi dengan c di atas 0,35 diberi tanda "ulangi kalibrasi". */
     const val K2_MAX_ENTER = 0.675
@@ -55,6 +55,12 @@ object AnalysisMain {
     fun hookK1(eye: EyeClosureDetector) {
         val c = eye.closedRatio
         if (!c.isNaN()) setThr(eye, (c + K1_ALPHA * (1 - c)).coerceIn(0.55, 0.92))
+    }
+
+    /** Pembanding: rumus sebelum 25 Nov, ambang masuk = titik tengah (1 + c)/2, dibatasi [0,55; 0,92]. */
+    fun hookMidpoint(eye: EyeClosureDetector) {
+        val c = eye.closedRatio
+        if (!c.isNaN()) setThr(eye, ((1 + c) / 2).coerceIn(0.55, 0.92))
     }
 
     /** K2: ambang masuk dibatasi maksimal 0,675 (setara c = 0,35). */
@@ -80,7 +86,7 @@ object AnalysisMain {
             Variant("A3_tanpa_gerbang_galat", b.copy(viewGate = ViewGate(maxFitError = 9.0))),
             Variant("A4_tanpa_kalibrasi_tutup", b.copy(twoPointCalib = false)),
             Variant(String.format(L, "A5_gerbang_guncangan_%.0f", gateDps), b.copy(motionGateDps = gateDps), useMotion = true),
-            Variant("K1_ambang_alpha_0.4", b, thrHook = ::hookK1),
+            Variant("T0_ambang_titik_tengah_lama", b, thrHook = ::hookMidpoint),
             Variant("K2_ambang_maks_0.675", b, thrHook = ::hookK2)
         ) + FIXED_EAR.map { t -> Variant(String.format(L, "F_ambang_tetap_EAR_%.2f", t), b, thrHook = hookFixed(t)) }
     }

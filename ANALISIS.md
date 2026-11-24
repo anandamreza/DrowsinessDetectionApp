@@ -43,11 +43,11 @@ Ambang gerbang guncangan varian A5 bawaannya 60 °/s. Untuk menggantinya, tambah
 | A3 | M1 tanpa gerbang galat penyelarasan |
 | A4 | M1 tanpa kalibrasi mata tertutup (ambang cadangan) |
 | A5 | M1 + gerbang guncangan: frame dengan RMS giroskop di atas ambang tidak ikut voting mata |
-| K1 | studi ambang (24 Nov): ambang masuk = c + 0,4·(1 − c), dibatasi [0,55; 0,92]; aplikasi memakai (1 + c)/2 |
+| T0 | pembanding: rumus ambang sebelum 25 Nov, ambang masuk = (1 + c)/2, dibatasi [0,55; 0,92]. Sejak 25 Nov M1 sudah memakai K1 = c + 0,4·(1 − c) |
 | K2 | studi ambang (24 Nov): ambang masuk dibatasi maksimal 0,675 (setara c = 0,35); sesi dengan c > 0,35 ditandai "ulangi kalibrasi" |
 | F_ambang_tetap_EAR_0.20 / 0.25 | pembanding tanpa kalibrasi personal: tertutup bila EAR terkompensasi absolut < 0,20 atau < 0,25 |
 
-K1, K2, dan F mengganti ambang hasil kalibrasi saat deteksi mulai melalui refleksi di alat analisis. Aplikasi tidak memakainya.
+T0, K2, dan F mengganti ambang hasil kalibrasi saat deteksi mulai melalui refleksi di alat analisis. Aplikasi tidak memakainya.
 
 ## Definisi metrik (sama dengan aplikasi)
 

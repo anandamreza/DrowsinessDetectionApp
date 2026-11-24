@@ -13,7 +13,7 @@ import java.util.Random
  *  - NOD    : kepala ditundukkan 4 s    -> alarm HARUS berbunyi.
  *  - GLANCE : lirik ke bawah 1,5 s      -> alarm TIDAK boleh berbunyi (kejadian negatif, menguji alarm palsu).
  *  - PHONE  : lihat layar ponsel 3 s    -> negatif (jadwal diperluas saja): kepala sedikit turun + mata melirik.
- *  - MIRROR : lihat spion kanan 2 s     -> negatif (jadwal diperluas saja): menoleh, menguji kompensasi pose.
+ *  - MIRROR : toleh ke spion kanan 2 s  -> negatif (jadwal diperluas saja): kepala menoleh (±30°), menguji kompensasi pose.
  *  - NORMAL : jeda 8–12 s (acak)        -> alarm di sini dihitung alarm palsu.
  *
  * Label ditulis ke labels_<nama>.txt dengan format yang sama dengan yang dibaca ReplayMain:
@@ -31,7 +31,7 @@ enum class TestKind(
     NOD("NOD", "TUNDUKKAN KEPALA", "Tundukkan kepala", "Angkat kepala"),
     GLANCE("NEG", "lirik ke bawah sebentar", "Lirik ke bawah sebentar", "Kembali tatap jalan"),
     PHONE("NEG", "lihat layar ponsel", "Lihat layar ponsel", "Kembali tatap jalan", "PHONE"),
-    MIRROR("NEG", "lihat spion kanan", "Lihat spion kanan", "Kembali tatap jalan", "MIRROR");
+    MIRROR("NEG", "toleh ke spion kanan", "Toleh ke spion kanan", "Kembali tatap jalan", "MIRROR");
 
     /** Isi kolom "uji" di log_*.csv: sama dengan label, kecuali subjenis baru (NEG_PHONE, NEG_MIRROR). */
     val logCode: String get() = if (sub.isEmpty()) label else "${label}_$sub"
